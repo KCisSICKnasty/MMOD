@@ -50,7 +50,8 @@ public:
     const QStringList& notes() const { return notes_; }
     // Puts back the game's own code of `className`'s edited methods (every edited method in the game
     // if empty). Returns how many.
-    int revoke(mmod::Process& process, const QString& className = {});
+    // `notPutBack` gets the names of those that couldn't be put back.
+    int revoke(mmod::Process& process, const QString& className = {}, QStringList* notPutBack = nullptr);
     QList<Edit> edits(quint32 pid, const QString& className = {}) const;
     // The game closed: its edits went with it.
     void forget(quint32 pid);
@@ -62,11 +63,12 @@ private:
     std::optional<QStringList> applyOutline(mmod::mono::Client& client, mmod::Process& process, const QString& className,
                                             const QString& shown, const QString& edited, QString* error);
     // A field's value set (`text` as typed): its old value(s) kept for revoking. The name of it, or
-    // nullopt and why.
+    // nullopt and why. `check`: only whether it can be (nothing is written).
     std::optional<QString> setValue(mmod::mono::Client& client, mmod::Process& process, const QString& className,
                                     const mmod::mono::ClassInfo& klass, const QString& field, const QString& text,
-                                    QString* error);
-    void undo(mmod::Process& process, const Edit& edit);
+                                    QString* error, bool check = false);
+    // Puts one edit's bytes back; false if it couldn't.
+    bool undo(mmod::Process& process, const Edit& edit);
 
     QList<Edit> edits_;
     QStringList notes_;

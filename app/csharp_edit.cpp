@@ -249,6 +249,10 @@ std::optional<QStringList> CSharpEdits::apply(mmod::mono::Client& client, mmod::
         plan.push_back(std::move(p));
     }
     if (plan.empty() && values.isEmpty()) return fail(QStringLiteral("The edit didn't say which methods changed."));
+    // Values that can't be set stop it before anything changes.
+    for (const QStringList& v : values) {
+        if (!setValue(client, process, className, *klass, v[0], v[2], error, true)) return std::nullopt;
+    }
 
     QStringList names;
     for (const Planned& p : plan) {
@@ -307,14 +311,14 @@ std::optional<QStringList> CSharpEdits::apply(mmod::mono::Client& client, mmod::
     return names;
 }
 
-int CSharpEdits::revoke(mmod::Process& process, const QString& className) {
+int CSharpEdits::revoke(mmod::Process& process, const QString& className, QStringList* notPutBack) {
     int count = 0;
     for (auto it = edits_.begin(); it != edits_.end();) {
         if (it->pid != process.pid() || (!className.isEmpty() && it->className != className)) {
             ++it;
             continue;
         }
-        undo(process, *it);
+        if (!undo(process, *it) && notPutBack) *notPutBack << it->method;
         it = edits_.erase(it);
         ++count;
     }
@@ -322,21 +326,22 @@ int CSharpEdits::revoke(mmod::Process& process, const QString& className) {
     return count;
 }
 
-void CSharpEdits::undo(mmod::Process& process, const Edit& e) {
+bool CSharpEdits::undo(mmod::Process& process, const Edit& e) {
     switch (e.kind) {
-    case Edit::Kind::Code:
-        mmod::write_code(process, e.code, e.original.constData(), static_cast<std::size_t>(e.original.size()));
-        break;
+    case Edit::Kind::Code: {
+        if (!mmod::write_code(process, e.code, e.original.constData(), static_cast<std::size_t>(e.original.size()))) return false;
+        QByteArray now(e.original.size(), '\0');
+        return process.read(e.code, now.data(), static_cast<std::size_t>(now.size())) == static_cast<std::size_t>(now.size()) &&
+               now == e.original;
+    }
     case Edit::Kind::StaticValue: {
         QByteArray now(e.written.size(), '\0');
+        if (process.read(e.code, now.data(), static_cast<std::size_t>(now.size())) != static_cast<std::size_t>(now.size())) return false;
         // Left alone if the game changed it since (it's the game's value now).
-        if (process.read(e.code, now.data(), static_cast<std::size_t>(now.size())) == static_cast<std::size_t>(now.size()) &&
-            now == e.written) {
-            process.write(e.code, e.original.constData(), static_cast<std::size_t>(e.original.size()));
-        }
-        break;
+        return now != e.written || process.write(e.code, e.original.constData(), static_cast<std::size_t>(e.original.size()));
     }
-    case Edit::Kind::ObjectValues:
+    case Edit::Kind::ObjectValues: {
+        bool ok = true;
         for (const auto& [object, own] : e.objects) {
             // Only objects that are still there (and of the class) and still hold what MMOD wrote.
             const auto vtable = process.read_pointer(object);
@@ -346,15 +351,17 @@ void CSharpEdits::undo(mmod::Process& process, const Edit& e) {
                 now != e.written) {
                 continue;
             }
-            process.write(object + e.code, own.constData(), static_cast<std::size_t>(own.size()));
+            ok &= process.write(object + e.code, own.constData(), static_cast<std::size_t>(own.size()));
         }
-        break;
+        return ok;
     }
+    }
+    return false;
 }
 
 std::optional<QString> CSharpEdits::setValue(mmod::mono::Client& client, mmod::Process& process, const QString& className,
                                              const mmod::mono::ClassInfo& klass, const QString& field, const QString& text,
-                                             QString* error) {
+                                             QString* error, bool check) {
     auto fail = [&](const QString& why) -> std::optional<QString> {
         if (error) *error = QStringLiteral("%1: %2").arg(field, why);
         return std::nullopt;
@@ -367,6 +374,12 @@ std::optional<QString> CSharpEdits::setValue(mmod::mono::Client& client, mmod::P
                                    "there's no place to change it."));
     }
     if (f->is_thread_static()) return fail(QStringLiteral("each of the game's threads has its own, so MMOD can't set it."));
+    // Mono's JIT builds a static readonly field's value into the methods it compiles once the class
+    // is set up, so a new value wouldn't reliably take (IL2CPP's code reads it each time).
+    if (!client.il2cpp() && f->is_static() && (f->flags & 0x20)) {
+        return fail(QStringLiteral("it's static readonly: Mono builds its value into the game's code as it compiles it, so "
+                                   "changing it here wouldn't reliably take. Change the number in the methods that use it."));
+    }
     const auto vt = mmod::mono::value_type_of(*f);
     if (!vt) return fail(QStringLiteral("only numbers and true/false can be set (it's a %1).").arg(QString::fromStdString(f->type_name)));
     QByteArray written;
@@ -377,6 +390,26 @@ std::optional<QString> CSharpEdits::setValue(mmod::mono::Client& client, mmod::P
         return fail(QStringLiteral("%1: %2").arg(text, QString::fromStdString(e.what())));
     }
     if (written.size() != vt->second) written.resize(vt->second);
+    if (f->is_static() && !owner.static_data) {
+        return fail(QStringLiteral("the game hasn't set up %1's static values yet (it does when the class is first used).")
+                        .arg(QString::fromStdString(owner.full_name)));
+    }
+    if (!f->is_static() && klass.value_type) {
+        return fail(QStringLiteral("%1 is a struct: its values are kept inside other objects, so they can't be set all at once.")
+                        .arg(className));
+    }
+    constexpr std::size_t kMost = 1000;
+    std::vector<mmod::Address> objects;
+    if (!f->is_static()) {
+        const auto fields = client.all_fields(klass);
+        if (klass.vtable) objects = mmod::mono::find_instances(process, klass, kMost, &fields);
+        if (objects.empty()) {
+            return fail(QStringLiteral("there are no %1 objects in the game right now, so there's nothing to set (objects made "
+                                       "later start with the game's value, and objects of classes made from %1 aren't "
+                                       "changed).").arg(className));
+        }
+    }
+    if (check) return field;
     // Set before: the game's own value comes back first.
     for (auto it = edits_.begin(); it != edits_.end();) {
         if (it->pid == process.pid() && it->kind != Edit::Kind::Code && it->className == className && it->method == field) {
@@ -392,10 +425,6 @@ std::optional<QString> CSharpEdits::setValue(mmod::mono::Client& client, mmod::P
     e.method = field;
     e.written = written;
     if (f->is_static()) {
-        if (!owner.static_data) {
-            return fail(QStringLiteral("the game hasn't set up %1's static values yet (it does when the class is first used).")
-                            .arg(QString::fromStdString(owner.full_name)));
-        }
         e.kind = Edit::Kind::StaticValue;
         e.code = owner.static_data + f->offset;
         e.original = QByteArray(written.size(), '\0');
@@ -405,17 +434,6 @@ std::optional<QString> CSharpEdits::setValue(mmod::mono::Client& client, mmod::P
         }
         edits_.append(e);
         return field;
-    }
-    if (klass.value_type) {
-        return fail(QStringLiteral("%1 is a struct: its values are kept inside other objects, so they can't be set all at once.")
-                        .arg(className));
-    }
-    constexpr std::size_t kMost = 1000;
-    const auto fields = client.all_fields(klass);
-    const auto objects = klass.vtable ? mmod::mono::find_instances(process, klass, kMost, &fields) : std::vector<mmod::Address>{};
-    if (objects.empty()) {
-        return fail(QStringLiteral("there are no %1 objects in the game right now, so there's nothing to set (objects made "
-                                   "later start with the game's value).").arg(className));
     }
     e.kind = Edit::Kind::ObjectValues;
     e.code = f->offset;
@@ -427,7 +445,8 @@ std::optional<QString> CSharpEdits::setValue(mmod::mono::Client& client, mmod::P
         e.objects.append({object, own});
     }
     if (e.objects.isEmpty()) return fail(QStringLiteral("couldn't change it in the game's memory."));
-    notes_ << tr("%1 was set in %n %2 object(s)%3; objects made later start with the game's value.", nullptr,
+    notes_ << tr("%1 was set in %n %2 object(s)%3; objects made later start with the game's value, and objects of "
+                 "classes made from it aren't changed.", nullptr,
                              static_cast<int>(e.objects.size()))
                   .arg(field, className, objects.size() >= kMost ? QStringLiteral(" (the first %1 MMOD found)").arg(kMost) : QString());
     edits_.append(e);
@@ -534,6 +553,14 @@ std::optional<QStringList> CSharpEdits::applyOutline(mmod::mono::Client& client,
             return failAt(QStringLiteral("its code is too short to change (%1 bytes).").arg(info->size));
         }
         patches.push_back({name, *code, *stub});
+    }
+    for (const Change& ch : changes) {
+        if (ch.what.kind != OutlineLine::Kind::Field) continue;
+        const QString field = QString::fromStdString(klass->fields[static_cast<std::size_t>(ch.what.index)].name);
+        if (!setValue(client, process, className, *klass, field, ch.value, error, true)) {
+            if (error) *error = QStringLiteral("Line %1: %2").arg(ch.line + 1).arg(*error);
+            return std::nullopt;
+        }
     }
     QStringList names;
     for (const Patch& p : patches) {

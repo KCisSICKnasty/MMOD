@@ -228,8 +228,8 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                                                : tr("C# source of %1 (from the game's assembly, by ILSpy's decompiler)").arg(what),
                                         *code, className, il2cpp ? QString() : method);
             const int edited = CSharpEdits::instance().edits(process_->pid(), className).size();
-            decompilePanel_->setCSharpStatus(edited ? tr("%n method(s) of %1 run edited in the game (the code shown is the "
-                                                         "game's own).", nullptr, edited).arg(className)
+            decompilePanel_->setCSharpStatus(edited ? tr("%n edit(s) of %1 are in the game (what's shown is the game's own; "
+                                                         "Revoke takes them out).", nullptr, edited).arg(className)
                                                     : QString(),
                                              false, edited > 0);
         }
@@ -254,16 +254,23 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 }
                 const QString list = names->join(QStringLiteral(", "));
                 QString status = tr("Applied: %1 changed in the game. Revoke puts the game's own back.").arg(list);
-                if (!client->il2cpp()) {
-                    status += QLatin1Char(' ') + tr("Where the game had already built a method into another one, that place keeps the old code.");
-                }
+                status += QLatin1Char(' ') + tr("Where the game had already built a changed method into another one, that place "
+                                                "keeps the old code.");
                 for (const QString& note : CSharpEdits::instance().notes()) status += QLatin1Char(' ') + note;
                 decompilePanel_->setCSharpStatus(status, false, any);
                 log(tr("Edited C# in the game: %1 of %2.").arg(list, className));
             });
     connect(decompilePanel_, &DecompilePanel::csharpRevokeRequested, this, [this](const QString& className) {
         if (!process_) return;
-        const int count = CSharpEdits::instance().revoke(*process_, className);
+        QStringList notPutBack;
+        const int count = CSharpEdits::instance().revoke(*process_, className, &notPutBack);
+        if (!notPutBack.isEmpty()) {
+            decompilePanel_->setCSharpStatus(tr("Revoked, but %1 couldn't be put back in the game's memory: restart the game to "
+                                                "be sure it's the game's own.").arg(notPutBack.join(QStringLiteral(", "))),
+                                             true, false);
+            log(tr("Couldn't put back the game's own %1 of %2.").arg(notPutBack.join(QStringLiteral(", ")), className));
+            return;
+        }
         decompilePanel_->setCSharpStatus(tr("Revoked: %n edit(s); the game's own code and values are back.", nullptr, count), false,
                                          false);
         log(tr("Put back the game's own code and values of %n C# edit(s) of %1.", nullptr, count).arg(className));

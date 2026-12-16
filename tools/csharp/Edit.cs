@@ -206,6 +206,22 @@ internal static class Edit
                 .SelectMany(t => t.Members.OfType<FieldDeclarationSyntax>())
                 .SelectMany(f => f.Declaration.Variables.Select(v => (f, v)))
                 .ToList();
+        // A class inside the shown one is edited from its own C# source.
+        var innerBefore = shown.GetCompilationUnitRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
+                               .Where(t => t.Identifier.Text != simple && t.Identifier.Text != Wrapper).ToList();
+        var innerAfter = edited.GetCompilationUnitRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
+                               .Where(t => t.Identifier.Text != simple && t.Identifier.Text != Wrapper).ToList();
+        for (int i = 0; i < innerBefore.Count && i < innerAfter.Count; i++)
+        {
+            static IEnumerable<string?> Inits(TypeDeclarationSyntax t) =>
+                t.Members.OfType<FieldDeclarationSyntax>().SelectMany(f => f.Declaration.Variables)
+                 .Select(v => v.Initializer?.Value.NormalizeWhitespace().ToFullString());
+            if (!Inits(innerBefore[i]).SequenceEqual(Inits(innerAfter[i])))
+            {
+                throw new EditFailed($"{innerAfter[i].Identifier.Text} is a class of its own inside {simple}: show " +
+                                     $"{innerAfter[i].Identifier.Text}'s C# source to change its values.");
+            }
+        }
         var before = Fields(shown, simple);
         var after = Fields(edited, simple);
         var lines = new List<string>();

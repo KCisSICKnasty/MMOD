@@ -6,8 +6,9 @@
 //   info                 -> "ok GameAssembly.dll <domain> il2cpp"
 //   assemblies, types <image>, class <image> <token>, find <namespace>\t<name>[\t<image>],
 //   describe <class>, jit <method>, method-at <address>, object-class <object>, call <method>...
-//   (see mono.cpp; method-at adds "\t<other methods sharing the code>\t<1 once every game method is
-//   indexed>"; in call, parameters are written as MMOD shows them here: "(System.Int32)")
+//   (see mono.cpp; method-at adds "\t<other methods sharing the code>\t<1 once every method of every
+//   assembly is indexed, so that count is complete>"; in call, parameters are written as MMOD shows
+//   them here: "(System.Int32)")
 //
 // In IL2CPP an object starts with its class (not a vtable), so the class description's "vtable"
 // column is the class itself: that's what objects of the class begin with.
@@ -135,8 +136,10 @@ std::unordered_map<std::uintptr_t, void*> g_starts;
 std::unordered_map<std::uintptr_t, U32> g_sharedBy;
 std::unordered_set<std::uintptr_t> g_indexed;
 // Indexing the game's own code takes a while in a big game (tens of seconds), so it runs on a
-// thread of its own: 0 = not started, 1 = running, 2 = done.
+// thread of its own: 0 = not started, 1 = running, 2 = done. Then every other assembly's methods
+// (Unity's, .NET's), so how many methods share a piece of code is known for sure: g_allCode.
 std::atomic<int> g_gameCode{0};
+std::atomic<bool> g_allCode{false};
 std::atomic<bool> g_stopIndexing{false};
 HANDLE g_indexThread = nullptr;
 thread_local void* t_thread = nullptr;
@@ -393,16 +396,15 @@ void indexKnownMethods() {
     for (const auto m : g_methods.values()) indexMethod(reinterpret_cast<void*>(m));
 }
 
-// Every method of Assembly-CSharp*.dll (the game's own code), on a thread of its own. It doesn't
-// hold g_lock while it asks IL2CPP (the runtime's own locks keep that safe), only to add what
-// it found.
-DWORD WINAPI indexGameCode(void*) {
-    void* thread = g_api.thread_attach(g_api.domain_get());
+// Every method of the classes of the assemblies `own` picks (the game's own, Assembly-CSharp*.dll,
+// or the others), added to the index. It doesn't hold g_lock while it asks IL2CPP (the runtime's
+// own locks keep that safe), only to add what it found. False if it was stopped.
+bool indexImages(bool own) {
     std::vector<std::uintptr_t> classes;  // masked
     {
         std::lock_guard lock(g_lock);
         for (void* image : images()) {
-            if (std::strncmp(g_api.image_get_name(image), "Assembly-CSharp", 15) != 0) continue;
+            if ((std::strncmp(g_api.image_get_name(image), "Assembly-CSharp", 15) == 0) != own) continue;
             const std::size_t count = g_api.image_get_class_count(image);
             for (std::size_t i = 0; i < count; ++i) {
                 if (void* klass = g_api.image_get_class(image, i)) classes.push_back(masked(reinterpret_cast<std::uintptr_t>(klass)));
@@ -412,7 +414,7 @@ DWORD WINAPI indexGameCode(void*) {
     std::vector<std::pair<std::uintptr_t, void*>> found;
     try {
         for (const std::uintptr_t hidden : classes) {
-            if (g_stopIndexing) break;
+            if (g_stopIndexing) return false;
             void* klass = reinterpret_cast<void*>(masked(hidden));
             if (g_api.class_is_generic && g_api.class_is_generic(klass)) continue;
             void* iter = nullptr;
@@ -421,16 +423,25 @@ DWORD WINAPI indexGameCode(void*) {
             }
         }
     } catch (...) {
+        return false;
     }
-    {
-        std::lock_guard lock(g_lock);
-        for (const auto& [code, method] : found) {
-            g_methods.insert(reinterpret_cast<std::uintptr_t>(method));
-            if (g_indexed.insert(reinterpret_cast<std::uintptr_t>(method)).second) addStart(code, method);
-        }
+    std::lock_guard lock(g_lock);
+    for (const auto& [code, method] : found) {
+        g_methods.insert(reinterpret_cast<std::uintptr_t>(method));
+        if (g_indexed.insert(reinterpret_cast<std::uintptr_t>(method)).second) addStart(code, method);
+    }
+    return !g_stopIndexing;
+}
+
+// The game's own methods first (method-at finds them as soon as they're in), then every other
+// assembly's (so shared code is counted in full), on a thread of its own.
+DWORD WINAPI indexGameCode(void*) {
+    void* thread = g_api.thread_attach(g_api.domain_get());
+    if (indexImages(true)) {
+        g_gameCode = 2;
+        if (indexImages(false)) g_allCode = true;
     }
     g_api.thread_detach(thread);
-    if (!g_stopIndexing) g_gameCode = 2;  // a cancelled index (MMOD leaving) isn't complete
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                        reinterpret_cast<LPCWSTR>(&indexGameCode), &self);
@@ -884,7 +895,7 @@ std::string answerLocked(const std::string& request) {
         return "ok " + hex(method) + "\t" + hex(klass) + "\t" + clean(klass ? g_api.class_get_namespace(klass) : "") + "\t" +
                clean(klass ? g_api.class_get_name(klass) : "") + "." + clean(g_api.method_get_name(method)) + "\t" +
                hex(start) + "\t" + hex(static_cast<U32>(size)) + "\t" +
-               hex(g_sharedBy.count(start) ? g_sharedBy[start] : 0) + "\t" + (g_gameCode == 2 ? "1" : "0");
+               hex(g_sharedBy.count(start) ? g_sharedBy[start] : 0) + "\t" + (g_allCode ? "1" : "0");
     }
     if (command == "object-class") {
         if (args.size() != 1 || !parse(args[0], &a) || a < 0x10000) return "error object-class needs an object address";
