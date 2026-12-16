@@ -1007,6 +1007,7 @@ void MemoryPanelTest::unityPanel() {
         const QString shown = view->toPlainText();
         edit->click();
         QVERIFY(!view->isReadOnly());
+        QVERIFY(!apply->isEnabled());  // nothing changed yet
         QString changed = shown;
         view->setPlainText(changed.replace(QStringLiteral("health -= amount;"), QStringLiteral("health -= nonsense;")));
         QVERIFY(apply->isEnabled());

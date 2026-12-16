@@ -9,7 +9,8 @@
 //   class <image> <token> | find <namespace> <name> [<image>] | describe <class>
 //                        -> "ok" + a class (see describe() below)
 //   jit <method>         -> "ok <native code address>" (compiles the method if it hasn't run yet)
-//   method <image> <token> -> "ok <method>": a method by its metadata token (06xxxxxx)
+//   method <image> <token> -> "ok <method>\t<class name>\t<method name>": a method by its metadata
+//                           token (06xxxxxx)
 //   load <path>          -> "ok <image>": loads an assembly file into the game (MMOD's compiled C#
 //                           edits; Mono keeps it until the game closes)
 //   method-at <address>  -> "ok <method>\t<class>\t<namespace>\t<method name>\t<code start>\t<code size>"
@@ -769,7 +770,11 @@ std::string answerLocked(const std::string& request) {
         void* method = g_api.get_method(reinterpret_cast<void*>(a), static_cast<U32>(b), nullptr);
         if (!method) return "error Mono couldn't load that method";
         g_methods.insert(reinterpret_cast<std::uintptr_t>(method));
-        return "ok " + hex(method);
+        // Named, so MMOD can tell it's the method it means (a mod loader's copy of an assembly in
+        // memory may not match the file's tokens).
+        void* owner = g_api.method_get_class ? g_api.method_get_class(method) : nullptr;
+        return "ok " + hex(method) + "\t" + clean(owner ? g_api.class_get_name(owner) : "") + "\t" +
+               clean(g_api.method_get_name(method));
     }
     if (command == "load") {
         // The path can have spaces: everything after "load ".

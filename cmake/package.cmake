@@ -27,6 +27,7 @@ if(MMOD_HAVE_CSHARP)
     install(FILES licenses/ILSpy-LICENSE.txt licenses/dotnet-runtime-LICENSE.txt licenses/AssetsTools.NET-LICENSE.txt
                   licenses/AssetRipper.TextureDecoder-LICENSE.txt licenses/UABEA-LICENSE.txt licenses/python-fsb5-LICENSE.txt
                   licenses/ZstdSharp-LICENSE.txt licenses/zstd-LICENSE.txt licenses/Godot-LICENSE.txt
+                  licenses/Roslyn-LICENSE.txt licenses/Mono.Cecil-LICENSE.txt
             DESTINATION licenses COMPONENT mmod)
 endif()
 

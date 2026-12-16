@@ -1048,7 +1048,7 @@ void DecompilePanel::showCSharp(const QString& title, const QString& text, const
     showText(title, text);
     csharpClass_ = className;
     csharpMethod_ = method;
-    csharpShown_ = text.trimmed();
+    csharpShown_ = QString(text).replace(QStringLiteral("\r\n"), QStringLiteral("\n")).trimmed();
     csharpStatus_->clear();
     csharpBar_->show();
 }

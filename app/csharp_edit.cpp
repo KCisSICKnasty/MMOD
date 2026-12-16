@@ -37,6 +37,11 @@ QByteArray jumpBytes(quint64 from, quint64 to) {
 
 namespace {
 
+// The text with plain line ends (the C# shown may have had \r\n), trimmed.
+QString withoutCarriageReturns(QString text) {
+    return text.replace(QStringLiteral("\r\n"), QStringLiteral("\n")).trimmed();
+}
+
 bool writeFile(const QString& path, const QString& text) {
     QFile f(path);
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
@@ -75,13 +80,15 @@ std::optional<QStringList> CSharpEdits::apply(mmod::mono::Client& client, mmod::
         return fail(QStringLiteral("%1 has names MMOD shows differently from the game's (obfuscated or renamed), so it "
                                    "can't be edited yet.").arg(className));
     }
-    if (raw->trimmed() != shown.trimmed()) {
+    if (withoutCarriageReturns(*raw) != withoutCarriageReturns(shown)) {
         return fail(QStringLiteral("The game's code isn't what was shown any more: show the C# source again and edit that."));
     }
 
     // Compiled next to MMOD's other temporary files; the game keeps the file open while it runs.
     const QDir dir(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(QStringLiteral("MMOD C# edits")));
     if (!QDir().mkpath(dir.path())) return fail(QStringLiteral("Couldn't make the folder %1.").arg(dir.path()));
+    // Earlier edits' files: those a game still has open stay (removing them fails).
+    for (const QString& old : dir.entryList(QDir::Files)) QFile::remove(dir.filePath(old));
     // A new name each time: Mono loads an assembly of a name only once.
     const QString name = QStringLiteral("MMODEdit%1").arg(QDateTime::currentMSecsSinceEpoch(), 0, 16);
     const QString shownFile = dir.filePath(name + QStringLiteral(".shown.cs"));
@@ -93,6 +100,7 @@ std::optional<QStringList> CSharpEdits::apply(mmod::mono::Client& client, mmod::
     const auto out = runCSharpTool({QStringLiteral("edit"), file, rawClass, shownFile, editedFile, dll, name},
                                    QStringLiteral("Compiling the edit"), &problem);
     QFile::remove(shownFile);
+    QFile::remove(editedFile);
     if (!out) return fail(problem);
 
     struct Planned {
@@ -108,15 +116,23 @@ std::optional<QStringList> CSharpEdits::apply(mmod::mono::Client& client, mmod::
     ns = ns.contains(QLatin1Char('.')) ? ns.left(ns.lastIndexOf(QLatin1Char('.'))) : QString();
     const auto patch = client.find((ns.isEmpty() ? name : ns + QLatin1Char('.') + name).toStdString(), &why);
     if (!patch) return fail(QStringLiteral("The game loaded the edit but its class isn't there: %1").arg(QString::fromStdString(why)));
+    QStringList unchanged;  // shown and not changed: an earlier edit of it is taken back
     for (const QString& line : out->split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
         const QStringList cols = line.trimmed().split(QLatin1Char('\t'));
-        if (cols.size() < 3 || !cols[0].startsWith(QStringLiteral("edit "))) continue;
+        if (cols.size() == 2 && cols[0] == QStringLiteral("same")) unchanged << cols[1];
+        if (cols.size() < 4 || !cols[0].startsWith(QStringLiteral("edit "))) continue;
         bool ok = false;
         const quint32 token = cols[0].mid(5).toUInt(&ok, 16);
         if (!ok) continue;
         const QString methodName = cols[2];
-        const auto original = client.method_by_token(klass->image, token, &why);
+        std::string names;
+        const auto original = client.method_by_token(klass->image, token, &why, &names);
         if (!original) return fail(QStringLiteral("%1: %2").arg(methodName, QString::fromStdString(why)));
+        // The game's copy in memory must be the file's (a mod loader can change it as it loads).
+        if (names != klass->raw_name + "\t" + cols[3].toStdString()) {
+            return fail(QStringLiteral("The game's %1 in memory isn't the same as its file (a mod loader may have changed it), "
+                                       "so MMOD won't edit it.").arg(className));
+        }
         const auto replacement = client.method(*patch, cols[1].toStdString());
         if (!replacement) return fail(QStringLiteral("%1: the edit's compiled method isn't there.").arg(methodName));
         const auto from = client.compile(*original, &why);
@@ -160,6 +176,15 @@ std::optional<QStringList> CSharpEdits::apply(mmod::mono::Client& client, mmod::
         }
         edits_.append({process.pid(), className, p.method, p.from, original});
         names << p.method;
+    }
+    // Shown as the game's own and left so: earlier edits of those go.
+    for (auto it = edits_.begin(); it != edits_.end();) {
+        if (it->pid == process.pid() && it->className == className && unchanged.contains(it->method) && !names.contains(it->method)) {
+            mmod::write_code(process, it->code, it->original.constData(), static_cast<std::size_t>(it->original.size()));
+            it = edits_.erase(it);
+        } else {
+            ++it;
+        }
     }
     emit changed(process.pid());
     return names;

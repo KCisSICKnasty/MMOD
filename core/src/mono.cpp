@@ -1475,10 +1475,14 @@ std::optional<Address> Client::compile(Address method, std::string* error) {
     return at;
 }
 
-std::optional<Address> Client::method_by_token(Address image, std::uint32_t token, std::string* error) {
+std::optional<Address> Client::method_by_token(Address image, std::uint32_t token, std::string* error, std::string* names) {
     const auto reply = ask("method " + hex(image) + "\t" + hex(token), error);
     if (!reply) return std::nullopt;
     const Address at = hexNumber(*reply);
+    if (names) {
+        const auto tab = reply->find('\t');
+        *names = tab == std::string::npos ? std::string() : reply->substr(tab + 1);
+    }
     if (!at) {
         if (error) *error = "The helper didn't find that method.";
         return std::nullopt;

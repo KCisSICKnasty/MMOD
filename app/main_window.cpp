@@ -250,7 +250,7 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 decompilePanel_->setCSharpStatus(
                     tr("Applied: %1 run(s) as edited in the game. Revoke puts the game's own code back. Where the game "
                        "had already built a method into another one, that place keeps the old code.").arg(list),
-                    false, true);
+                    false, any);
                 log(tr("Edited C# in the game: %1 of %2.").arg(list, className));
             });
     connect(decompilePanel_, &DecompilePanel::csharpRevokeRequested, this, [this](const QString& className) {

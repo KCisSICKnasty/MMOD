@@ -233,7 +233,9 @@ public:
     std::optional<Address> compile(Address method, std::string* error = nullptr);
     // Mono, for editing C#: a method of an assembly image by its metadata token (06xxxxxx), and an
     // assembly file loaded into the game (its image; Mono keeps it until the game closes).
-    std::optional<Address> method_by_token(Address image, std::uint32_t token, std::string* error = nullptr);
+    // `names`, if given, gets "<class name>\t<method name>" as the game has them.
+    std::optional<Address> method_by_token(Address image, std::uint32_t token, std::string* error = nullptr,
+                                           std::string* names = nullptr);
     std::optional<Address> load_assembly(const std::string& path, std::string* error = nullptr);
 
     // Runs a static C# method in the game, on its main thread (Mono and IL2CPP). `method` is

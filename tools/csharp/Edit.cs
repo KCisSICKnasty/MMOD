@@ -10,7 +10,9 @@
 // check private access, so the references are made public in memory before compiling.
 //
 // Standard output, one line per changed method:
-//   edit <method token, hex>\t<replacement method>\t<method name, or "Property (get)" / "(set)">
+//   edit <method token, hex>\t<replacement method>\t<method name, or "Property (get)" / "(set)">\t<method name in the file>
+// and one line per piece of code shown that didn't change:
+//   same\t<its name, as above>
 // On a problem the exit code is 2 and the reason goes to standard error (lines of the edited text
 // numbered from 1).
 
@@ -142,7 +144,13 @@ internal static class Edit
         var bytes = stream.ToArray();
         if (tree.GetRoot().ToFullString().Contains(BaseCalls.Marker + "<")) bytes = BaseCalls.Fix(bytes, dir);
         File.WriteAllBytes(outDll, bytes);
-        return methods.Select(x => $"edit {MetadataTokens.GetToken(x.Method.MetadataToken):X8}\t{x.PatchName}\t{x.Label}").ToList();
+        var lines = methods.Select(x => $"edit {MetadataTokens.GetToken(x.Method.MetadataToken):X8}\t{x.PatchName}\t{x.Label}\t{x.Method.Name}").ToList();
+        // What was shown and stays as it was (so an earlier edit of it can be taken back).
+        for (int i = 0; i < shownCode.Count && i < editedCode.Count; i++)
+        {
+            if (Text(shownCode[i].Body) == Text(editedCode[i].Body)) lines.Add("same\t" + Label(shownCode[i]));
+        }
+        return lines;
     }
 
     // ILSpy writes a lone method at the top level; it's read inside a class (wrapperLines: the lines
@@ -231,6 +239,9 @@ internal static class Edit
 
     private static string Text(SyntaxNode body) => body.NormalizeWhitespace().ToFullString();
 
+    // How a piece of code is named to the user: "TakeDamage", or "Health (get)".
+    private static string Label(Code c) => c.Part == "method" ? c.Name : $"{c.Name} ({c.Part})";
+
     // The first class (other than `simple`) whose code differs between the two trees, or null.
     private static string? Changed(SyntaxTree a, SyntaxTree b, string simple)
     {
@@ -269,7 +280,7 @@ internal static class Edit
             m = (edited.Part == "get" ? p.Getter : p.Setter) ?? throw new EditFailed($"{edited.Name} has no {edited.Part} in the game.");
             returns = edited.Part == "get" ? property.Type.ToString() : "void";
             if (edited.Part == "set") parameters.Add(property.Type + " value");
-            label = $"{edited.Name} ({edited.Part})";
+            label = Label(edited);
         }
         if (m.TypeParameters.Count > 0) throw new EditFailed($"{label} is a generic method: it can't be edited.");
         if (m.IsAbstract || !m.HasBody) throw new EditFailed($"{label} has no code of its own to change.");
