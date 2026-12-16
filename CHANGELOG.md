@@ -21,6 +21,11 @@
   doesn't load both. Undo takes it all out again. Archives are read as plain data only: one that
   asks to run code isn't read. Scripts a game keeps only compiled (`.rpyc`) can't be turned back
   into text yet.
+- **GameMaker games.** Dump game files reads `data.win`: every string and lists of its sprites,
+  sounds, objects, rooms, scripts and code as text, texture pages as PNG (GameMaker's own QOI
+  decoded), and sounds by name, from `audiogroup` files too. The game's loose files (language
+  files and the like) can be edited and put back. The code isn't decompiled, and nothing goes back
+  into `data.win` yet. Diagnose says GameMaker keeps numbers as doubles, for the scanner.
 
 ## 1.8.0 (2026-12-11)
 

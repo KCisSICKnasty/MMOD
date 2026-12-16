@@ -56,7 +56,7 @@ DumpDialog::DumpDialog(const QString& gameFolder, std::uint32_t pid, QWidget* pa
 
     auto* intro = new QLabel(tr("Copies what's in a game's files out into a folder, in forms you can open: its C# code as "
                                 "C# projects, textures as PNG, 3D models as OBJ, sounds as OGG/WAV/MP3, and its text, "
-                                "fonts and videos (Unity, Godot, RPG Maker MV/MZ and Ren'Py games; for Unreal games, the files in their .pak and "
+                                "fonts and videos (Unity, Godot, GameMaker, RPG Maker MV/MZ and Ren'Py games; for Unreal games, the files in their .pak and "
                                 ".utoc containers listed and the readable ones copied out). Only the files on disk are read: the game "
                                 "itself isn't touched (it can be running or not), and nothing is written into its "
                                 "folder (Tools > Put edited files back into a game does that, for files you change "
@@ -108,7 +108,8 @@ DumpDialog::DumpDialog(const QString& gameFolder, std::uint32_t pid, QWidget* pa
     kinds_[QStringLiteral("models")]->setToolTip(tr("Every mesh, as an OBJ file with its UVs and normals (no materials or bones)."));
     kinds_[QStringLiteral("audio")]->setToolTip(tr("Every sound and music track: OGG (Vorbis), WAV or MP3, as the game has it."));
     kinds_[QStringLiteral("text")]->setToolTip(tr("Text assets: data tables, dialogue, JSON, and binary data files the game reads (RPG Maker: the "
-                                                          "database, maps and events in data/)."));
+                                                          "database, maps and events in data/; GameMaker: every string in "
+                                                          "data.win and lists of its sprites, sounds, objects, rooms and code)."));
     kinds_[QStringLiteral("other")]->setToolTip(
         tr("Unity games: fonts and videos. Godot games: every file in the game's pack as it is. RPG Maker games: "
            "the rest of the game's files (fonts, videos)."));

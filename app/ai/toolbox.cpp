@@ -702,7 +702,7 @@ QJsonArray Toolbox::definitions() {
                               {"max_lines", intProp("Default 400")}},
                              {"class"})));
     tools.append(tool("dump_game",
-                      "Copies what's in a game's files out into a new folder, readable (Unity, Godot 3 and 4, RPG Maker MV/MZ, Ren'Py and Unreal games): the C# "
+                      "Copies what's in a game's files out into a new folder, readable (Unity, Godot 3 and 4, GameMaker, RPG Maker MV/MZ, Ren'Py and Unreal games): the C# "
                       "code as C# projects (Unity Mono games; every class of the game's own assemblies, decompiled by "
                       "ILSpy; IL2CPP games: outlines of their classes, when attached to the game and after mono_connect) or a Godot game's GDScript (compiled scripts turned back into text; a Godot C# game's "
                       "code as C# projects), textures as "
@@ -712,7 +712,9 @@ QJsonArray Toolbox::definitions() {
                       "the .pak files that aren't Oodle-compressed or encrypted, as they are (under Files); containers "
                       "whose list of files is encrypted are named. RPG Maker MV/MZ games: data/ as text, js/ as scripts, "
                       "images and sounds (encrypted ones decrypted with the game's key) and the rest under Files. Ren'Py games: the files "
-                      "loose in game/ and in its .rpa archives (scripts as .rpy; compiled-only .rpyc as they are). Only the files on disk are read (the game isn't touched; attaching isn't needed when `game` "
+                      "loose in game/ and in its .rpa archives (scripts as .rpy; compiled-only .rpyc as they are). GameMaker games: "
+                      "data.win's strings and names (Text), texture pages as PNG, sounds by name (audiogroup files too), and the "
+                      "game's loose files (which can go back); its GML bytecode isn't decompiled. Only the files on disk are read (the game isn't touched; attaching isn't needed when `game` "
                       "is given). Big games can take minutes and many GB: pick `kinds`. The output folder must be new or "
                       "empty.",
                       schema({{"output", stringProp("The folder to write into (new or empty)")},
@@ -1412,6 +1414,12 @@ QString Toolbox::diagnose() const {
                                 "files back into a game; Tools > Edit a save file opens its saves (save/*.rpgsave, "
                                 "*.rmmzsave) as named values, often the easiest way to change gold or items.");
         doesnt << QStringLiteral("Finding values by name: MMOD has no RPG Maker tab (its game runs as JavaScript).");
+    } else if (!process_->path().empty() &&
+               QFileInfo::exists(QFileInfo(QString::fromStdWString(process_->path())).absolutePath() + QStringLiteral("/data.win"))) {
+        facts << QStringLiteral("Engine: GameMaker.");
+        works << QStringLiteral("Tools > Dump game files (data.win's strings, names, textures and sounds, and the game's loose files, "
+                                "which can go back in). GameMaker keeps numbers as 8-byte doubles: scan with Value type Double.");
+        doesnt << QStringLiteral("Finding values by name: MMOD has no GameMaker tab.");
     } else if (!process_->path().empty() && renPyIn(QFileInfo(QString::fromStdWString(process_->path())).absolutePath())) {
         facts << QStringLiteral("Engine: Ren'Py (a Python game).");
         works << QStringLiteral("Tools > Dump game files (its scripts, images and sounds, from its .rpa archives too) and Put "

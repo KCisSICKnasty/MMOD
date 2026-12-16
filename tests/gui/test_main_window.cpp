@@ -110,6 +110,7 @@ private slots:
     void rpgMakerSaves();
     void rpgMakerFiles();
     void renPyFiles();
+    void gameMakerFiles();
     void playerPrefs();
     void shareEntries();
     void teleportWindow();
@@ -2485,6 +2486,73 @@ void MainWindowTest::renPyFiles() {
     const auto dumped = mmod::app::dumpGame({game, game + QStringLiteral(" dump"), mmod::app::dumpKinds(), false});
     QVERIFY2(dumped.ok, qPrintable(dumped.text()));
     QVERIFY2(dumped.notes.join(' ').contains(QStringLiteral("os.system")), qPrintable(dumped.text()));
+    qunsetenv("MMOD_GAME_BACKUP_DIR");
+}
+
+// Dump game files for a GameMaker game (a data.win made here, as GameMaker lays one out): its strings
+// and names as text, a PNG texture page and one in GameMaker's QOI (decoded), a sound by its name;
+// the game's loose language file goes back in and undo puts it back.
+void MainWindowTest::gameMakerFiles() {
+    QTemporaryDir dir;
+    QTemporaryDir backups;
+    qputenv("MMOD_GAME_BACKUP_DIR", backups.path().toUtf8());
+    auto write = [](const QString& path, const QByteArray& bytes) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(bytes) == bytes.size();
+    };
+    auto read = [](const QString& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    const QString game = dir.filePath(QStringLiteral("Game"));
+    QVERIFY(write(game + "/data.win", QByteArray::fromHex(
+        "464f524db002000047454e383c00000001110000780000008500000000000000000000000000000000000000000000000000"
+        "0000000000009100000000000000000000000000000000000000535452478c0000000700000074000000810000008d000000"
+        "9b000000aa000000b7000000c500000008000000646174612e77696e000700000044656661756c7400090000005465737420"
+        "47616d65000a0000007370725f706c617965720008000000736e645f6a756d7000090000006d75735f7469746c6500160000"
+        "0048656c6c6f2c20776f726c64210a4c696e652074776f00535052541400000001000000f00000009f000000000000000000"
+        "0000534f4e4454000000020000001001000034010000ae000000650000000000000000000000000000000000803f0000803f"
+        "0000000000000000bb000000650000000000000000000000000000000000803f0000803f00000000ffffffff434f44450000"
+        "0000545854522c01000002000000740100008001000000000000000000000002000000000000000000008002000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        "00000000000000000000000089504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49"
+        "444154789c63e01291fb0f0001a4013c938b0eb70000000049454e44ae426082000000000000000000000000000000000000"
+        "0000000000000000000000000000000000000000000000000000000000000000000000000000000066696f71020002000800"
+        "0000ffff0000ff40b4004155444f1c00000001000000a40200001000000052494646240000005741564566616b65")));
+    QVERIFY(write(game + "/Game.exe", "MZ"));
+    QVERIFY(write(game + "/lang/lang_en.json", "{\"hello\": \"Hello\"}"));
+    mmod::app::DumpRequest request;
+    request.game = game;
+    request.output = dir.filePath(QStringLiteral("Dump"));
+    request.kinds = mmod::app::dumpKinds();
+    const auto dumped = mmod::app::dumpGame(request);
+    QVERIFY2(dumped.ok, qPrintable(dumped.text()));
+    QCOMPARE(dumped.engine, QStringLiteral("GameMaker"));
+    QVERIFY(read(request.output + "/Text/strings.txt").contains("Hello, world!\\nLine two\n"));
+    QCOMPARE(read(request.output + "/Text/names/Sprites.txt"), QByteArray("spr_player\n"));
+    QCOMPARE(read(request.output + "/Text/names/Sounds.txt"), QByteArray("snd_jump\nmus_title\n"));
+    QVERIFY(read(request.output + "/Audio/snd_jump.wav").startsWith("RIFF"));
+    const QImage png(request.output + "/Textures/texture_0.png");
+    QCOMPARE(png.size(), QSize(1, 1));
+    QCOMPARE(png.pixelColor(0, 0), QColor(10, 20, 30));
+    const QImage qoi(request.output + "/Textures/texture_1.png");
+    QCOMPARE(qoi.size(), QSize(2, 2));
+    QCOMPARE(qoi.pixelColor(0, 0), QColor(255, 0, 0));
+    QCOMPARE(qoi.pixelColor(1, 0), QColor(255, 0, 0));  // a run
+    QCOMPARE(qoi.pixelColor(0, 1), QColor(254, 1, 0));  // a small difference
+    QCOMPARE(qoi.pixelColor(1, 1), QColor(254, 1, 0));  // from the index (its slot now holds this colour)
+    QVERIFY2(dumped.notes.join(' ').contains(QStringLiteral("YYC")), qPrintable(dumped.text()));
+
+    const QString lang = request.output + "/Text/Game folder/lang/lang_en.json";
+    QVERIFY(write(lang, "{\"hello\": \"Howdy\"}"));
+    const auto put = mmod::app::putBackGameFiles(request.output, {}, false);
+    QVERIFY2(put.ok, qPrintable(put.text()));
+    QCOMPARE(read(game + "/lang/lang_en.json"), QByteArray("{\"hello\": \"Howdy\"}"));
+    const auto restored = mmod::app::restoreGameFiles(game);
+    QVERIFY2(restored.ok, qPrintable(restored.text()));
+    QCOMPARE(read(game + "/lang/lang_en.json"), QByteArray("{\"hello\": \"Hello\"}"));
     qunsetenv("MMOD_GAME_BACKUP_DIR");
 }
 

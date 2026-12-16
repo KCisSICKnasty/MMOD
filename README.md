@@ -60,7 +60,7 @@ Scan for an *unknown initial value*, then *decreased* or *increased* as it chang
   it was downloaded, and its SHA-256 to look up first.
 - **Dump game files:** a Unity game's C# code as C# projects or a Godot game's GDScript, textures
   as PNG, models as OBJ and sounds as OGG/WAV/MP3; an RPG Maker MV/MZ game's data, scripts, images
-  and sounds (decrypted); a Ren'Py game's scripts and files (from its archives too); an Unreal game's .pak and .utoc files listed (reads the files on disk; the game isn't touched).
+  and sounds (decrypted); a Ren'Py game's scripts and files (from its archives too); a GameMaker game's strings, textures and sounds; an Unreal game's .pak and .utoc files listed (reads the files on disk; the game isn't touched).
   Then put the files you edited back into the game (Godot 4, RPG Maker and Ren'Py games, Unity text and textures), with a
   backup and undo.
 - **Trainers:** export what you made as a standalone trainer with hotkeys, settings and game
@@ -612,7 +612,11 @@ the source and how to contribute.
   or with the key worked out from an image when the game doesn't keep it) and the other files under
   Files. Ren'Py games: the files loose in `game/` and in its `.rpa` archives (RPA-2.0 and 3.0;
   their index is read as plain data only, never run), scripts as `.rpy` (scripts the game keeps
-  only compiled, `.rpyc`, are copied as they are). Only the files on disk are read: the game can be running or
+  only compiled, `.rpyc`, are copied as they are). GameMaker games (`data.win`): every string in it
+  and lists of its sprites, sounds, objects, rooms, scripts and code (Text), its texture pages as PNG
+  (PNG and GameMaker's QOI; bzip2-compressed ones are counted), its sounds by name (from
+  `audiogroup` files too), and the game's loose files; the code isn't turned back into GML, and
+  games built with YYC have none in their files. Only the files on disk are read: the game can be running or
   not and isn't touched, and nothing is written into its folder. Big games can come to many
   gigabytes: tick only what you want. It shows the free space, its progress, and can be stopped.
   Needs the .NET runtime (8 or newer).
@@ -628,7 +632,8 @@ the source and how to contribute.
   MV/MZ games: every file (images and sounds encrypted again where the game's are). Ren'Py games:
   each changed file goes in loose, in the game's `game` folder, which Ren'Py reads before its
   archives; a changed script's compiled `.rpyc` is taken out of its archive, and undo also takes out
-  the `.rpyc` Ren'Py makes from your script. Converted
+  the `.rpyc` Ren'Py makes from your script. GameMaker games: their loose files (such as language
+  files), not yet what's in `data.win`. Converted
   sounds and models can't go back yet. Close the game first. The game's
   own pack (or `.assets` file) is copied to `%LOCALAPPDATA%\MMOD\Game backups` before the first change, and each time
   the new pack is made from that copy, so an edit you undo in the dump folder is undone in the game
