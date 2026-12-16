@@ -600,12 +600,16 @@ DecompilePanel::DecompilePanel(QWidget* parent) : QWidget(parent) {
     csharpEdit_ = new QPushButton(tr("Edit"), csharpBar_);
     csharpEdit_->setObjectName(QStringLiteral("csharpEditButton"));
     csharpEdit_->setCheckable(true);
-    csharpEdit_->setToolTip(tr("Change the code of the methods shown, then Apply to the game. Only what's inside methods "
-                               "can change (not fields, names or parameters)."));
+    csharpEdit_->setToolTip(tr("Change the code of the methods shown, or fields' values, then Apply to the game (or Save as "
+                               "mod). Names, types and parameters can't change."));
     csharpApply_ = new QPushButton(tr("Apply to the game"), csharpBar_);
     csharpApply_->setObjectName(QStringLiteral("csharpApplyButton"));
     csharpApply_->setToolTip(tr("Compiles the changed methods and makes the game run them instead of its own, until you "
                                 "Revoke or the game closes. Nothing on disk changes."));
+    csharpSaveMod_ = new QPushButton(tr("Save as mod"), csharpBar_);
+    csharpSaveMod_->setObjectName(QStringLiteral("csharpSaveModButton"));
+    csharpSaveMod_->setToolTip(tr("Mono games with BepInEx 5: makes the changes a BepInEx plugin, a mod that loads each time "
+                                  "the game starts, and adds it to Tools > Mods, switched on"));
     csharpRevoke_ = new QPushButton(tr("Revoke"), csharpBar_);
     csharpRevoke_->setObjectName(QStringLiteral("csharpRevokeButton"));
     csharpRevoke_->setToolTip(tr("Puts back the game's own code of this class's edited methods"));
@@ -615,21 +619,31 @@ DecompilePanel::DecompilePanel(QWidget* parent) : QWidget(parent) {
     csharpStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     bar->addWidget(csharpEdit_);
     bar->addWidget(csharpApply_);
+    bar->addWidget(csharpSaveMod_);
     bar->addWidget(csharpRevoke_);
     bar->addWidget(csharpStatus_, 1);
     viewLayout->addWidget(csharpBar_);
     csharpBar_->hide();
     csharpApply_->setEnabled(false);
+    csharpSaveMod_->setEnabled(false);
     csharpRevoke_->setEnabled(false);
     connect(csharpEdit_, &QPushButton::toggled, this, [this](bool on) {
         view_->setReadOnly(!on);
         if (on) view_->setFocus();
-        csharpApply_->setEnabled(on && view_->toPlainText().trimmed() != csharpShown_.trimmed());
+        const bool changed = on && view_->toPlainText().trimmed() != csharpShown_.trimmed();
+        csharpApply_->setEnabled(changed);
+        csharpSaveMod_->setEnabled(changed);
     });
     connect(view_, &QPlainTextEdit::textChanged, this, [this] {
         if (!csharpShown_.isEmpty()) {
-            csharpApply_->setEnabled(csharpEdit_->isChecked() && view_->toPlainText().trimmed() != csharpShown_.trimmed());
+            const bool changed = csharpEdit_->isChecked() && view_->toPlainText().trimmed() != csharpShown_.trimmed();
+            csharpApply_->setEnabled(changed);
+            csharpSaveMod_->setEnabled(changed);
         }
+    });
+    connect(csharpSaveMod_, &QPushButton::clicked, this, [this] {
+        csharpStatus_->setText(tr("Making the mod…"));
+        emit csharpSaveModRequested(csharpClass_, csharpMethod_, csharpShown_, view_->toPlainText());
     });
     connect(csharpApply_, &QPushButton::clicked, this, [this] {
         csharpStatus_->setText(tr("Compiling…"));
@@ -1070,6 +1084,7 @@ void DecompilePanel::endCSharp() {
     const QSignalBlocker block(csharpEdit_);
     csharpEdit_->setChecked(false);
     csharpApply_->setEnabled(false);
+    csharpSaveMod_->setEnabled(false);
     csharpRevoke_->setEnabled(false);
     view_->setReadOnly(true);
 }

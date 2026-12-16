@@ -311,6 +311,65 @@ std::optional<QStringList> CSharpEdits::apply(mmod::mono::Client& client, mmod::
     return names;
 }
 
+std::optional<QString> CSharpEdits::saveAsMod(mmod::mono::Client& client, const QString& className, const QString& method,
+                                              const QString& shown, const QString& edited, const QString& bepInExCore,
+                                              const QString& title, QStringList* skipped, QString* error) {
+    auto fail = [&](const QString& why) -> std::optional<QString> {
+        if (error) *error = why;
+        return std::nullopt;
+    };
+    if (client.il2cpp()) {
+        return fail(QStringLiteral("Saving as a mod works for Mono games (BepInEx 5) so far; IL2CPP games' changes can only be "
+                                   "applied while the game runs."));
+    }
+    std::string why;
+    const auto klass = client.find(className.toStdString(), &why);
+    if (!klass) return fail(QString::fromStdString(why));
+    const auto assembly = client.assembly(klass->assembly, &why);
+    if (!assembly) return fail(QString::fromStdString(why));
+    QString rawMethod = method;
+    if (!method.isEmpty()) {
+        if (const auto m = client.method(*klass, method.toStdString())) rawMethod = QString::fromStdString(m->raw_name);
+    }
+    const QString file = QString::fromStdString(assembly->file);
+    const QString rawClass = QString::fromStdString(klass->raw_full_name);
+    QString problem;
+    const auto raw = csharpSource(file, rawClass, rawMethod, &problem);
+    if (!raw) return fail(problem);
+    if (QString::fromStdString(client.readable_text(raw->toStdString(), *klass)) != *raw) {
+        return fail(QStringLiteral("%1 has names MMOD shows differently from the game's (obfuscated or renamed), so it "
+                                   "can't be made into a mod yet.").arg(className));
+    }
+    if (withoutCarriageReturns(*raw) != withoutCarriageReturns(shown)) {
+        return fail(QStringLiteral("The game's code isn't what was shown any more: show the C# source again and edit that."));
+    }
+    // A name of its own, from the class's: BepInEx tells plugins apart by it.
+    QString simple = rawClass.mid(rawClass.lastIndexOf(QRegularExpression(QStringLiteral("[.+]"))) + 1);
+    simple.replace(QRegularExpression(QStringLiteral("[^A-Za-z0-9_]")), QStringLiteral("_"));
+    const QString name = QStringLiteral("MMODMod_%1_%2").arg(simple).arg(QDateTime::currentMSecsSinceEpoch(), 0, 16);
+    const QDir dir(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation)).filePath(QStringLiteral("MMOD C# mods/") + name));
+    if (!QDir().mkpath(dir.path())) return fail(QStringLiteral("Couldn't make the folder %1.").arg(dir.path()));
+    const QString shownFile = dir.filePath(QStringLiteral("shown.cs.txt"));
+    const QString editedFile = dir.filePath(QStringLiteral("edited.cs.txt"));
+    const QString dll = QDir::toNativeSeparators(dir.filePath(name + QStringLiteral(".dll")));
+    if (!writeFile(shownFile, *raw) || !writeFile(editedFile, edited)) return fail(QStringLiteral("Couldn't write to %1.").arg(dir.path()));
+    const auto out = runCSharpTool({QStringLiteral("mod"), file, rawClass, shownFile, editedFile, dll, name,
+                                    QDir::toNativeSeparators(bepInExCore), title},
+                                   QStringLiteral("Making the mod"), &problem);
+    QFile::remove(shownFile);
+    QFile::remove(editedFile);
+    if (!out) {
+        QDir(dir).removeRecursively();
+        return fail(problem);
+    }
+    if (!QFileInfo::exists(dll)) return fail(QStringLiteral("The mod wasn't made (no file came out)."));
+    for (const QString& line : out->split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        const QStringList cols = line.trimmed().split(QLatin1Char('\t'));
+        if (cols.size() == 2 && cols[0] == QStringLiteral("skipped") && skipped) *skipped << cols[1];
+    }
+    return dir.path();
+}
+
 int CSharpEdits::revoke(mmod::Process& process, const QString& className, QStringList* notPutBack) {
     int count = 0;
     for (auto it = edits_.begin(); it != edits_.end();) {

@@ -15,6 +15,9 @@
 - **IL2CPP games too.** The Unity tab's **C# outline** shows an IL2CPP class with its static values;
   change a field's value, or make a method return a fixed number or true/false, or do nothing
   (64-bit games). Methods whose machine code IL2CPP shares with others are refused.
+- **Save as mod.** In a Mono game with BepInEx 5, **Save as mod** under the C# source turns your
+  changes into a BepInEx plugin (Harmony patches for the methods, and the static values set as it
+  loads) and adds it to Tools > Mods, switched on, so it loads every time the game starts.
 - **RPG Maker MV and MZ games.** Tools > Dump game files copies out their database, maps and events
   (JSON), their JavaScript, and their images and sounds, decrypting encrypted ones (with the
   game's key, or the key worked out from an image when the game doesn't keep it). Edited files go

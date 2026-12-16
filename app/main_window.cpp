@@ -19,6 +19,7 @@
 #include "hex_view.hpp"
 #include "memory_panel.hpp"
 
+#include <QRegularExpression>
 #include <QGuiApplication>
 #include <QClipboard>
 #include <QDialogButtonBox>
@@ -90,6 +91,7 @@
 #include "decompile_panel.hpp"
 #include "getting_started.hpp"
 #include "dump_dialog.hpp"
+#include "mod_manager.hpp"
 #include "mods_dialog.hpp"
 #include "put_back_dialog.hpp"
 #include "export_trainer.hpp"
@@ -259,6 +261,62 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                 for (const QString& note : CSharpEdits::instance().notes()) status += QLatin1Char(' ') + note;
                 decompilePanel_->setCSharpStatus(status, false, any);
                 log(tr("Edited C# in the game: %1 of %2.").arg(list, className));
+            });
+    connect(decompilePanel_, &DecompilePanel::csharpSaveModRequested, this,
+            [this](const QString& className, const QString& method, const QString& shown, const QString& edited) {
+                auto client = process_ ? MonoLink::instance().client(process_->pid()) : nullptr;
+                const bool any = process_ && !CSharpEdits::instance().edits(process_->pid(), className).isEmpty();
+                if (!client) {
+                    decompilePanel_->setCSharpStatus(tr("Not connected to the game's C# code any more."), true, any);
+                    return;
+                }
+                // The mod loader: BepInEx 5 in the game's folder.
+                const QString game = gameFolderOf(QString::fromStdWString(process_->path()));
+                const QString core = QDir(game).filePath(QStringLiteral("BepInEx/core"));
+                if (!QFileInfo::exists(core + QStringLiteral("/BepInEx.dll"))) {
+                    decompilePanel_->setCSharpStatus(
+                        QFileInfo::exists(core + QStringLiteral("/BepInEx.Unity.Mono.dll"))
+                            ? tr("This game has BepInEx 6, and MMOD makes mods for BepInEx 5 so far.")
+                            : tr("A mod needs a mod loader in the game: install BepInEx 5 (for Mono games) into %1 first, start the "
+                                 "game once, then Save as mod again.").arg(QDir::toNativeSeparators(game)),
+                        true, any);
+                    return;
+                }
+                const QString simple = className.mid(className.lastIndexOf(QRegularExpression(QStringLiteral("[.+]"))) + 1);
+                ModLibrary library(game);
+                QString error;
+                if (!library.open(&error)) {
+                    decompilePanel_->setCSharpStatus(error, true, any);
+                    return;
+                }
+                QString name = tr("%1 edits (MMOD)").arg(simple);
+                for (int n = 2; library.mod(name); ++n) name = tr("%1 edits %2 (MMOD)").arg(simple).arg(n);
+                QStringList skipped;
+                QApplication::setOverrideCursor(Qt::WaitCursor);
+                const auto folder = CSharpEdits::instance().saveAsMod(*client, className, method, shown, edited, core, name, &skipped, &error);
+                QApplication::restoreOverrideCursor();
+                if (!folder) {
+                    decompilePanel_->setCSharpStatus(error, true, any);
+                    return;
+                }
+                QString added;
+                const bool ok = library.addMod(*folder, name, QStringLiteral("BepInEx/plugins"), &error, &added);
+                QDir(*folder).removeRecursively();
+                if (!ok) {
+                    decompilePanel_->setCSharpStatus(error, true, any);
+                    return;
+                }
+                const ModChange on = library.setEnabled(added.isEmpty() ? name : added, true);
+                QString status = on.ok ? tr("Saved as the mod \"%1\", switched on (Tools > Mods): BepInEx loads it each time the game "
+                                            "starts, from the next start on.").arg(added.isEmpty() ? name : added)
+                                       : tr("Saved as the mod \"%1\" in Tools > Mods, but it couldn't be switched on: %2")
+                                             .arg(added.isEmpty() ? name : added, on.error);
+                if (!skipped.isEmpty()) {
+                    status += QLatin1Char(' ') + tr("Objects' values (%1) can't go into a mod: the objects don't exist yet when it "
+                                                    "loads.").arg(skipped.join(QStringLiteral(", ")));
+                }
+                decompilePanel_->setCSharpStatus(status, !on.ok, any);
+                log(tr("Made the mod \"%1\" from edited C# of %2.").arg(added.isEmpty() ? name : added, className));
             });
     connect(decompilePanel_, &DecompilePanel::csharpRevokeRequested, this, [this](const QString& className) {
         if (!process_) return;
@@ -688,7 +746,8 @@ void MainWindow::buildMenus() {
     });
     auto* putBackAction = tools->addAction(tr("Put edited files &back into a game…"));
     putBackAction->setObjectName(QStringLiteral("putBackAction"));
-    putBackAction->setToolTip(tr("Put files you changed in a dump folder back into the game (keeps a backup; Godot 4 and Unity games)"));
+    putBackAction->setToolTip(tr("Put files you changed in a dump folder back into the game (keeps a backup; Godot 4, Unity, RPG "
+                                 "Maker MV/MZ, Ren'Py and GameMaker games)"));
     connect(putBackAction, &QAction::triggered, this, [this] { (new PutBackDialog(this))->show(); });
     auto* modsAction = tools->addAction(tr("&Mods…"));
     modsAction->setObjectName(QStringLiteral("modsAction"));

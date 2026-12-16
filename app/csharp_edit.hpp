@@ -45,6 +45,13 @@ public:
     // names its line in `edited`).
     std::optional<QStringList> apply(mmod::mono::Client& client, mmod::Process& process, const QString& className,
                                      const QString& method, const QString& shown, const QString& edited, QString* error);
+    // Mono games: the same changes made into a BepInEx 5 plugin (a mod that loads each time the game
+    // starts), compiled against BepInEx in `bepInExCore` (the game's BepInEx\core): the folder it's
+    // in (laid out as it goes into BepInEx\plugins), or nullopt and why. `skipped`: fields of
+    // objects whose new values can't go into a mod (the objects don't exist when it loads).
+    std::optional<QString> saveAsMod(mmod::mono::Client& client, const QString& className, const QString& method,
+                                     const QString& shown, const QString& edited, const QString& bepInExCore,
+                                     const QString& title, QStringList* skipped, QString* error);
     // Notes about the last apply for people (e.g. "set in 3 objects; objects made later start with
     // the game's value").
     const QStringList& notes() const { return notes_; }

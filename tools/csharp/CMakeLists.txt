@@ -64,4 +64,22 @@ add_custom_command(
     VERBATIM
 )
 add_custom_target(mmod_csharp_sample ALL DEPENDS ${CMAKE_BINARY_DIR}/bin/fake_mono/Assembly-CSharp.dll)
+
+# For the tests: stand-ins for BepInEx 5 and HarmonyX (only the names MMOD's plugins use), so
+# Save as mod can be checked without them. bin/bepinex_stub/core, laid out like BepInEx\core.
+set(_stub ${PROJECT_SOURCE_DIR}/tools/bepinex_stub)
+set(_stubs ${CMAKE_BINARY_DIR}/bin/bepinex_stub/core)
+add_custom_command(
+    OUTPUT ${_stubs}/BepInEx.dll ${_stubs}/0Harmony.dll
+    COMMAND ${MMOD_DOTNET} build ${_stub}/BepInEx/BepInEx.csproj -c Release -o ${_obj}/stub/bepinex --nologo -v q
+            -p:BaseIntermediateOutputPath=${_obj}/stub/bepinex-obj/
+    COMMAND ${MMOD_DOTNET} build ${_stub}/Harmony/Harmony.csproj -c Release -o ${_obj}/stub/harmony --nologo -v q
+            -p:BaseIntermediateOutputPath=${_obj}/stub/harmony-obj/
+    COMMAND ${CMAKE_COMMAND} -E copy ${_obj}/stub/bepinex/BepInEx.dll ${_stubs}/BepInEx.dll
+    COMMAND ${CMAKE_COMMAND} -E copy ${_obj}/stub/harmony/0Harmony.dll ${_stubs}/0Harmony.dll
+    DEPENDS ${_stub}/BepInEx/BepInEx.cs ${_stub}/BepInEx/BepInEx.csproj ${_stub}/Harmony/Harmony.cs ${_stub}/Harmony/Harmony.csproj
+    COMMENT "Building BepInEx and Harmony stand-ins for the tests (.NET)"
+    VERBATIM
+)
+add_custom_target(mmod_bepinex_stub ALL DEPENDS ${_stubs}/BepInEx.dll ${_stubs}/0Harmony.dll)
 set(MMOD_HAVE_CSHARP ON PARENT_SCOPE)

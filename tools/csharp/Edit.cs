@@ -18,6 +18,14 @@
 //   value\t<field name>\t<static or instance>\t<the new value: a number, true or false>
 // and one line per piece of code shown that didn't change:
 //   same\t<its name, as above>
+//
+//   MMOD-CSharp mod <assembly.dll> <Namespace.Class> <shown.cs> <edited.cs> <out.dll> <name> <BepInEx core folder> <title>
+//
+// The same, made into a BepInEx 5 plugin (a mod that loads each time the game starts): the plugin
+// patches each changed method with Harmony (a prefix that runs the edited version instead) and
+// sets the changed static values when it loads. Values of objects' fields can't go into it (the
+// objects don't exist yet): those are listed as
+//   skipped\t<field name>
 // On a problem the exit code is 2 and the reason goes to standard error (lines of the edited text
 // numbered from 1).
 
@@ -52,16 +60,22 @@ internal static class Edit
 {
     private const string Wrapper = "__MMODShown";
 
+    // A BepInEx plugin's: where BepInEx.dll and 0Harmony.dll are, and the mod's title.
+    private sealed record ModOptions(string Core, string Title);
+
     public static int Run(string[] args)
     {
-        if (args.Length < 7)
+        var mod = args.Length > 0 && args[0] == "mod";
+        if (args.Length < (mod ? 9 : 7))
         {
-            Console.Error.WriteLine("Usage: MMOD-CSharp edit <assembly> <Namespace.Class> <shown.cs> <edited.cs> <out.dll> <name>");
+            Console.Error.WriteLine(mod ? "Usage: MMOD-CSharp mod <assembly> <Namespace.Class> <shown.cs> <edited.cs> <out.dll> <name> <BepInEx core folder> <title>"
+                                        : "Usage: MMOD-CSharp edit <assembly> <Namespace.Class> <shown.cs> <edited.cs> <out.dll> <name>");
             return 2;
         }
         try
         {
-            foreach (var line in Compile(args[1], args[2], File.ReadAllText(args[3]), File.ReadAllText(args[4]), args[5], args[6]))
+            foreach (var line in Compile(args[1], args[2], File.ReadAllText(args[3]), File.ReadAllText(args[4]), args[5], args[6],
+                                         mod ? new ModOptions(args[7], args[8]) : null))
                 Console.Out.WriteLine(line);
             return 0;
         }
@@ -73,7 +87,8 @@ internal static class Edit
     }
 
     // The replacement assembly's lines (see the top), or EditFailed.
-    public static List<string> Compile(string assemblyPath, string className, string shown, string edited, string outDll, string name)
+    private static List<string> Compile(string assemblyPath, string className, string shown, string edited, string outDll, string name,
+                                        ModOptions? mod = null)
     {
         if (!File.Exists(assemblyPath)) throw new EditFailed($"The assembly {assemblyPath} doesn't exist.");
         var shownTree = Parse(shown, out _);
@@ -103,8 +118,8 @@ internal static class Edit
         {
             if (Text(shownCode[i].Body) != Text(editedCode[i].Body)) changed.Add((shownCode[i], editedCode[i]));
         }
-        if (changed.Count == 0 && values.Count > 0) return values;
-        if (changed.Count == 0)
+        if (changed.Count == 0 && values.Count > 0 && mod == null) return values;
+        if (changed.Count == 0 && values.Count == 0)
         {
             // Changed code of a class inside it: that class is edited from its own C# source.
             var inner = Changed(shownTree, editedTree, simple);
@@ -125,6 +140,15 @@ internal static class Edit
         var methods = changed.Select(c => Plan(decompiler, type, c.shown, c.edited)).ToList();
 
         var references = References(assemblyPath, dir);
+        if (mod != null)
+        {
+            foreach (var file in new[] { "BepInEx.dll", "0Harmony.dll" })
+            {
+                var path = Path.Combine(mod.Core, file);
+                if (!File.Exists(path)) throw new EditFailed($"BepInEx's {file} isn't in {mod.Core}: install BepInEx 5 in the game first.");
+                references.Add(MetadataReference.CreateFromFile(path));
+            }
+        }
         var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true,
                                                    optimizationLevel: OptimizationLevel.Release);
         var compilation = CSharpCompilation.Create(name, null, references, options);
@@ -141,18 +165,26 @@ internal static class Edit
                                  "base. (the parent class's own version) can't be used here: only in methods of classes, not structs or static methods.");
         }
         var final = compilation.AddSyntaxTrees(tree);
+        SyntaxTree? plugin = null;
+        if (mod != null)
+        {
+            plugin = CSharpSyntaxTree.ParseText(PluginSource(editedTree, type, methods, values, name, mod.Title));
+            final = final.AddSyntaxTrees(plugin);
+        }
         using var stream = new MemoryStream();
         var result = final.Emit(stream);
         if (!result.Success)
         {
-            var first = result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).OrderBy(d => d.Location.SourceSpan.Start).First();
+            var errors = result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+            var first = errors.Where(d => d.Location.SourceTree == tree).OrderBy(d => d.Location.SourceSpan.Start).FirstOrDefault();
+            if (first == null) throw new EditFailed("The mod's own code didn't compile (a problem in MMOD): " + errors[0].GetMessage());
             throw new EditFailed(Describe(first, line => EditedLine(tree, editedTree, methods, line, wrapperLines)));
         }
         var bytes = stream.ToArray();
         if (tree.GetRoot().ToFullString().Contains(BaseCalls.Marker + "<")) bytes = BaseCalls.Fix(bytes, dir);
         File.WriteAllBytes(outDll, bytes);
         var lines = methods.Select(x => $"edit {MetadataTokens.GetToken(x.Method.MetadataToken):X8}\t{x.PatchName}\t{x.Label}\t{x.Method.Name}").ToList();
-        lines.AddRange(values);
+        lines.AddRange(mod == null ? values : values.Where(v => v.Split('\t')[2] != "static").Select(v => "skipped\t" + v.Split('\t')[1]));
         // What was shown and stays as it was (so an earlier edit of it can be taken back).
         for (int i = 0; i < shownCode.Count && i < editedCode.Count; i++)
         {
@@ -442,6 +474,89 @@ internal static class Edit
     }
 
     // The replacement class, before names of the game's class are made explicit (Rewrite).
+    // The plugin: patches (Harmony prefixes) that run each edited method in place of the game's, and the
+    // changed static values set as it loads.
+    private static string PluginSource(SyntaxTree edited, ITypeDefinition type, List<Planned> methods, List<string> values, string name,
+                                       string title)
+    {
+        var sb = new StringBuilder(Usings(edited, type));
+        var ns = type.Namespace;
+        var orig = "global::" + type.FullName.Replace('+', '.');
+        var edits = "global::" + (ns.Length > 0 ? ns + "." : "") + name;
+        var isStruct = type.Kind == DecompilerTypeKind.Struct;
+        static string Quote(string s) => SymbolDisplay.FormatLiteral(s, true);
+        if (ns.Length > 0) sb.AppendLine($"namespace {ns} {{");
+        sb.AppendLine($"[global::BepInEx.BepInPlugin({Quote("mmod." + name)}, {Quote(title)}, \"1.0.0\")]");
+        sb.AppendLine($"public sealed class {name}_Plugin : global::BepInEx.BaseUnityPlugin {{");
+        sb.AppendLine("private void Awake() {");
+        sb.AppendLine($"var harmony = new global::HarmonyLib.Harmony({Quote("mmod." + name)});");
+        sb.AppendLine($"var module = typeof({orig}).Module;");
+        for (int i = 0; i < methods.Count; i++)
+        {
+            sb.AppendLine($"harmony.Patch(module.ResolveMethod(0x{MetadataTokens.GetToken(methods[i].Method.MetadataToken):X8}), " +
+                          $"new global::HarmonyLib.HarmonyMethod(typeof({name}_Patches).GetMethod(\"P{i}\")));");
+        }
+        foreach (var v in values)
+        {
+            var cols = v.Split('\t');
+            if (cols[2] != "static") continue;
+            sb.AppendLine($"{{ var f = typeof({orig}).GetField({Quote(cols[1])}, (global::System.Reflection.BindingFlags)60); " +
+                          $"f.SetValue(null, global::System.Convert.ChangeType({Quote(cols[3])}, f.FieldType, " +
+                          "global::System.Globalization.CultureInfo.InvariantCulture)); }");
+        }
+        sb.AppendLine($"Logger.LogInfo({Quote($"{title}: {methods.Count} method(s) changed")});");
+        sb.AppendLine("}");
+        sb.AppendLine("}");
+        sb.AppendLine($"public static class {name}_Patches {{");
+        for (int i = 0; i < methods.Count; i++)
+        {
+            var x = methods[i];
+            var ps = new List<string>();
+            var args = new List<string>();
+            if (!x.Method.IsStatic)
+            {
+                ps.Add((isStruct ? "ref " : "") + orig + " __instance");
+                args.Add((isStruct ? "ref " : "") + "__instance");
+            }
+            for (int j = 0; j < x.Parameters.Count; j++)
+            {
+                var p = SyntaxFactory.ParseParameterList("(" + x.Parameters[j] + ")").Parameters[0];
+                var how = p.Modifiers.Any(SyntaxKind.OutKeyword) ? "out " : p.Modifiers.Any(SyntaxKind.RefKeyword) ? "ref "
+                    : p.Modifiers.Any(SyntaxKind.InKeyword) ? "in " : "";
+                ps.Add((how == "" ? "" : "ref ") + p.Type + " __" + j);
+                args.Add(how + "__" + j);
+            }
+            var returns = x.ReturnType != "void";
+            if (returns) ps.Add("ref " + x.ReturnType + " __result");
+            sb.AppendLine($"public static bool P{i}({string.Join(", ", ps)}) {{ {(returns ? "__result = " : "")}{edits}.{x.PatchName}({string.Join(", ", args)}); return false; }}");
+        }
+        sb.AppendLine("}");
+        if (ns.Length > 0) sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    // The edited text's using lines, and the class's nested types (and those of the classes around
+    // it and of its base classes) by their short names, as inside the class.
+    private static string Usings(SyntaxTree edited, ITypeDefinition type)
+    {
+        var root = edited.GetCompilationUnitRoot();
+        var sb = new StringBuilder();
+        foreach (var u in root.Usings) sb.AppendLine(u.ToString());
+        var aliases = new HashSet<string>();
+        for (var outer = type; outer != null; outer = outer.DeclaringTypeDefinition)
+        {
+            for (var t = outer; t != null && t.ParentModule == type.ParentModule;
+                 t = t.DirectBaseTypes.FirstOrDefault(x => x.Kind != DecompilerTypeKind.Interface)?.GetDefinition())
+            {
+                foreach (var n in t.NestedTypes.Where(n => n.TypeParameterCount == t.TypeParameterCount && !n.Name.Contains('<')))
+                {
+                    if (aliases.Add(n.Name)) sb.AppendLine($"using {n.Name} = global::{n.FullName.Replace('+', '.')};");
+                }
+            }
+        }
+        return sb.ToString();
+    }
+
     private static string Source(SyntaxTree edited, ITypeDefinition type, List<Planned> methods, string name)
     {
         var root = edited.GetCompilationUnitRoot();

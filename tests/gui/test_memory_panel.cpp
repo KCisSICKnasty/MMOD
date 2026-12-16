@@ -1144,6 +1144,35 @@ void MemoryPanelTest::unityPanel() {
         QVERIFY(status->text().contains(QStringLiteral("TakeDamage")));
         QVERIFY(revoke->isEnabled());
 
+        // Save as mod: this "game" has no BepInEx, which is said; made against stand-ins for
+        // BepInEx 5 and Harmony, the plugin comes out (an object's value can't go in it).
+        auto* saveMod = decompiled->findChild<QPushButton*>(QStringLiteral("csharpSaveModButton"));
+        QVERIFY(saveMod && saveMod->isEnabled());
+        saveMod->click();
+        QVERIFY2(status->text().contains(QStringLiteral("install BepInEx 5")), qPrintable(status->text()));
+        {
+            auto client = mmod::app::MonoLink::instance().client(static_cast<std::uint32_t>(game.processId()));
+            QString modded = changed;
+            modded.replace(QStringLiteral("public int gold = 250;"), QStringLiteral("public int gold = 9;"));
+            QStringList skipped;
+            QString problem;
+            const auto folder = mmod::app::CSharpEdits::instance().saveAsMod(
+                *client, QStringLiteral("Game.PlayerStats"), {}, shown, modded,
+                QCoreApplication::applicationDirPath() + QStringLiteral("/bepinex_stub/core"), QStringLiteral("PlayerStats edits (MMOD)"),
+                &skipped, &problem);
+            QVERIFY2(folder, qPrintable(problem));
+            const QStringList dlls = QDir(*folder).entryList({QStringLiteral("*.dll")}, QDir::Files);
+            QCOMPARE(dlls.size(), 1);
+            QVERIFY(dlls[0].startsWith(QStringLiteral("MMODMod_PlayerStats_")));
+            QFile dll(QDir(*folder).filePath(dlls[0]));
+            QVERIFY(dll.open(QIODevice::ReadOnly));
+            const QByteArray bytes = dll.readAll();
+            QVERIFY(bytes.contains("HarmonyLib") && bytes.contains("BepInPlugin") && bytes.contains("__Edited_"));
+            dll.close();
+            QCOMPARE(skipped, QStringList{QStringLiteral("gold")});
+            QDir(*folder).removeRecursively();
+        }
+
         auto client = mmod::app::MonoLink::instance().client(static_cast<std::uint32_t>(game.processId()));
         QVERIFY(client);
         const auto stats = client->find("Game.PlayerStats");

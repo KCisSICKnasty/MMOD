@@ -113,6 +113,8 @@ signals:
     // `shown` is the C# as MMOD showed it, `edited` the user's version of it.
     void csharpApplyRequested(const QString& className, const QString& method, const QString& shown, const QString& edited);
     void csharpRevokeRequested(const QString& className);
+    // The same changes, made into a mod (Save as mod).
+    void csharpSaveModRequested(const QString& className, const QString& method, const QString& shown, const QString& edited);
     void browseMemoryRequested(quint64 address);
 
 private:
@@ -161,6 +163,7 @@ private:
     QPushButton* csharpEdit_ = nullptr;
     QPushButton* csharpApply_ = nullptr;
     QPushButton* csharpRevoke_ = nullptr;
+    QPushButton* csharpSaveMod_ = nullptr;
     QLabel* csharpStatus_ = nullptr;
     QString csharpClass_, csharpMethod_, csharpShown_;
     void endCSharp();

@@ -334,7 +334,11 @@ the source and how to contribute.
   it would change them too: before the first change MMOD goes through every method of every
   assembly it can list (seconds in a big game; generic methods' copies aren't among them). Values
   are checked before anything changes, Revoke says if something couldn't be put back, and a Mono
-  `static readonly` field is refused (Mono builds its value into the code it compiles). Lua: `mono.find`,
+  `static readonly` field is refused (Mono builds its value into the code it compiles). **Save as
+  mod** (Mono games with BepInEx 5 installed) makes the same changes a BepInEx plugin, which
+  patches the changed methods with Harmony and sets changed static values as it loads, and adds it
+  to Tools > Mods, switched on: it loads each time the game starts, and switching it off in Mods
+  takes it out. Objects' values can't go into a mod (they don't exist yet when it loads). Lua: `mono.find`,
   `mono.read`/`mono.write`, `mono.instances`, `mono.method`; agents: `mono_connect` (needs
   approval), `mono_find_classes`, `mono_describe`, `mono_find_objects`, `mono_method`, and mono
   paths in `read_value`/`write_value`/`add_to_address_list`. In IL2CPP games paths are shown as
