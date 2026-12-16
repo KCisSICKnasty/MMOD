@@ -9,6 +9,12 @@
   work; fields, names, parameters, new methods and constructors can't be changed, and generic
   methods can't be edited. Short methods the game had already built into others keep their old
   code there. IL2CPP games have no C# to edit.
+- **RPG Maker MV and MZ games.** Tools > Dump game files copies out their database, maps and events
+  (JSON), their JavaScript, and their images and sounds, decrypting encrypted ones (with the
+  game's key, or the key worked out from an image when the game doesn't keep it). Edited files go
+  back in with Put edited files back into a game (encrypted again where the game's were), and Undo
+  puts the game's own back. The save editor opens their saves (`.rpgsave`, `.rmmzsave`) as named
+  values and packs them the same way again when saving.
 
 ## 1.8.0 (2026-12-11)
 

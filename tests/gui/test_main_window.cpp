@@ -40,6 +40,8 @@
 #include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTreeWidget>
+#include <QBuffer>
+#include <QImage>
 
 #include <mmod/core/process.hpp>
 #include <mmod/core/scanner.hpp>
@@ -63,6 +65,7 @@
 #include "scan_panel.hpp"
 #include "update_check.hpp"
 #include "player_prefs.hpp"
+#include "save_container.hpp"
 #include "save_editor.hpp"
 #include "teleport_dialog.hpp"
 #include "save_backups.hpp"
@@ -104,6 +107,8 @@ private slots:
     void updateCheck();
     void saveEditor();
     void saveEditorValues();
+    void rpgMakerSaves();
+    void rpgMakerFiles();
     void playerPrefs();
     void shareEntries();
     void teleportWindow();
@@ -2273,6 +2278,132 @@ void MainWindowTest::putBackFiles() {
     QCOMPARE(read(pack), original);
     dialog->close();
     QSettings().remove(QStringLiteral("putBack"));
+    qunsetenv("MMOD_GAME_BACKUP_DIR");
+}
+
+// RPG Maker saves: an MV save made by RPG Maker's own LZString (lz-string.js run in Node) unpacks
+// to its JSON, a value changes, and it's saved packed again; MZ saves (zlib, raw and as UTF-8 text)
+// the same.
+void MainWindowTest::rpgMakerSaves() {
+    using mmod::app::SavePacking;
+    const QByteArray json = QStringLiteral(
+        "{\"system\":{\"gold\":1234,\"@c\":1},\"party\":{\"actors\":[1,2]},\"actors\":{\"_data\":[null,{\"_name\":\"\u30CF\u30ED\u30EB\u30C9\","
+        "\"_level\":5,\"_hp\":120}]},\"variables\":{\"_data\":[null,0,7,\"text\"]}}").toUtf8();
+    const QByteArray mv = "N4IgzgnmAuCmC2IBcoDmB7ANgE2QRgCYBmAFgBoQABAY3wF8KAHAQwCdoJlRnrp1WwyANp4yBALoMQPPgK4gA+tmbRmwgHYBXTJjKgF6"
+                          "5vFjIQgeYZAtwyBrhkCTDCAoLMsAG6xMyAKwOAFo3wEABjpJCmc2AEtmACMnQRRFZVUNbV0AsgB2CjgAD2gQSTogAAA=";
+    QCOMPARE(mmod::app::lzstring_compress_base64(QString::fromUtf8(json)).toLatin1(), mv);  // the same as RPG Maker's own
+    const auto unpacked = mmod::app::unpack_save(mv);
+    QVERIFY(unpacked);
+    QCOMPARE(unpacked->packing, SavePacking::LzString);
+    QCOMPARE(unpacked->inside, json);
+    for (const auto packing : {SavePacking::LzString, SavePacking::Zlib, SavePacking::ZlibText}) {
+        const auto packed = mmod::app::pack_save(json, packing);
+        QVERIFY(packed);
+        const auto again = mmod::app::unpack_save(*packed);
+        QVERIFY(again);
+        QCOMPARE(again->packing, packing);
+        QCOMPARE(again->inside, json);
+    }
+    QVERIFY(!mmod::app::unpack_save("{\"plain\": 1}"));
+    QVERIFY(!mmod::app::unpack_save("SGVsbG8gd29ybGQ="));  // Base64, but not LZString JSON
+
+    QTemporaryDir dir;
+    for (const auto packing : {SavePacking::LzString, SavePacking::ZlibText}) {
+        const QString path = dir.filePath(packing == SavePacking::LzString ? QStringLiteral("file1.rpgsave") : QStringLiteral("file1.rmmzsave"));
+        {
+            QFile f(path);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(*mmod::app::pack_save(json, packing));
+        }
+        QString error;
+        mmod::app::SaveEditor editor;
+        editor.setAttribute(Qt::WA_DeleteOnClose, false);
+        QVERIFY2(editor.openFile(path, &error), qPrintable(error));
+        QCOMPARE(editor.packing(), packing);
+        QCOMPARE(editor.fields().format, mmod::app::SaveFormat::Json);
+        const int gold = editor.fieldIndex(QStringLiteral("system.gold"));
+        QVERIFY(gold >= 0);
+        QCOMPARE(editor.fields().fields[gold].value, QStringLiteral("1234"));
+        QCOMPARE(editor.fields().fields[editor.fieldIndex(QStringLiteral("actors._data[1]._name"))].value, QStringLiteral("\u30CF\u30ED\u30EB\u30C9"));
+        QVERIFY2(editor.setField(gold, QStringLiteral("99999"), &error), qPrintable(error));
+        QVERIFY2(editor.save(&error), qPrintable(error));
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const auto saved = mmod::app::unpack_save(f.readAll());
+        QVERIFY(saved);
+        QCOMPARE(saved->packing, packing);
+        QVERIFY(saved->inside.contains("\"gold\":99999"));
+        QVERIFY(QFileInfo::exists(editor.backupPath()));
+    }
+}
+
+// Dump game files and put them back for an RPG Maker MV game (made here): the encrypted image comes
+// out as the PNG it is, and edited files go back in (the image encrypted again); undo puts the game's
+// own files back.
+void MainWindowTest::rpgMakerFiles() {
+    QTemporaryDir dir;
+    QTemporaryDir backups;
+    qputenv("MMOD_GAME_BACKUP_DIR", backups.path().toUtf8());
+    auto write = [](const QString& path, const QByteArray& bytes) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(bytes) == bytes.size();
+    };
+    auto read = [](const QString& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    const QByteArray key = QByteArray::fromHex("00112233445566778899aabbccddeeff");
+    const QByteArray header = QByteArray::fromHex("5250474D560000000003010000000000");
+    auto encrypt = [&](QByteArray plain) {
+        for (int i = 0; i < 16 && i < plain.size(); ++i) plain[i] = static_cast<char>(plain[i] ^ key[i]);
+        return header + plain;
+    };
+    QByteArray png;
+    {
+        QImage image(4, 4, QImage::Format_ARGB32);
+        image.fill(Qt::red);
+        QBuffer buffer(&png);
+        buffer.open(QIODevice::WriteOnly);
+        image.save(&buffer, "PNG");
+    }
+    const QString game = dir.filePath(QStringLiteral("Game"));
+    QVERIFY(write(game + "/Game.exe", "MZ"));
+    // No key in System.json: MMOD works it out from the encrypted image.
+    QVERIFY(write(game + "/www/data/System.json", "{\"gameTitle\":\"Test\",\"hasEncryptedImages\":true}"));
+    QVERIFY(write(game + "/www/data/Actors.json", "[null,{\"id\":1,\"name\":\"Hero\"}]"));
+    QVERIFY(write(game + "/www/js/rpg_core.js", "// core"));
+    QVERIFY(write(game + "/www/img/pictures/sign.rpgmvp", encrypt(png)));
+    const QByteArray gameImage = read(game + "/www/img/pictures/sign.rpgmvp");
+
+    mmod::app::DumpRequest request;
+    request.game = game;
+    request.output = dir.filePath(QStringLiteral("Dump"));
+    request.kinds = mmod::app::dumpKinds();
+    const auto dumped = mmod::app::dumpGame(request);
+    QVERIFY2(dumped.ok, qPrintable(dumped.text()));
+    QCOMPARE(dumped.engine, QStringLiteral("RPG Maker MV"));
+    QCOMPARE(read(request.output + "/Textures/img/pictures/sign.png"), png);
+    QVERIFY(QFileInfo::exists(request.output + "/Scripts/js/rpg_core.js"));
+    QVERIFY(write(request.output + "/Text/data/Actors.json", "[null,{\"id\":1,\"name\":\"Champion\"}]"));
+    QImage blue(4, 4, QImage::Format_ARGB32);
+    blue.fill(Qt::blue);
+    QVERIFY(blue.save(request.output + "/Textures/img/pictures/sign.png", "PNG"));
+
+    const auto put = mmod::app::putBackGameFiles(request.output, {}, false);
+    QVERIFY2(put.ok, qPrintable(put.text()));
+    QCOMPARE(put.count, 2);
+    QVERIFY(read(game + "/www/data/Actors.json").contains("Champion"));
+    const QByteArray image = read(game + "/www/img/pictures/sign.rpgmvp");
+    QCOMPARE(image.left(16), header);
+    QByteArray plain = image.mid(16);
+    for (int i = 0; i < 16; ++i) plain[i] = static_cast<char>(plain[i] ^ key[i]);
+    QCOMPARE(plain, read(request.output + "/Textures/img/pictures/sign.png"));
+
+    const auto restored = mmod::app::restoreGameFiles(game);
+    QVERIFY2(restored.ok, qPrintable(restored.text()));
+    QVERIFY(read(game + "/www/data/Actors.json").contains("Hero"));
+    QCOMPARE(read(game + "/www/img/pictures/sign.rpgmvp"), gameImage);
     qunsetenv("MMOD_GAME_BACKUP_DIR");
 }
 

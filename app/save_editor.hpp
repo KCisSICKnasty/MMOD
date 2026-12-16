@@ -8,6 +8,7 @@
 
 #include <mmod/core/value.hpp>
 
+#include "save_container.hpp"
 #include "save_fields.hpp"
 
 class QComboBox;
@@ -85,7 +86,9 @@ public:
     // Writes the file (keeping a backup of the original first: <name>.mmod-backup).
     bool save(QString* error = nullptr);
 
+    // What's shown and changed: for a packed save (an RPG Maker one), what's inside it.
     const QByteArray& data() const { return data_; }
+    SavePacking packing() const { return packing_; }
     const QVector<qint64>& results() const { return results_; }
     bool modified() const { return modified_; }
     QString backupPath() const;
@@ -105,6 +108,7 @@ private:
 
     QString path_;
     QByteArray data_;
+    SavePacking packing_ = SavePacking::None;  // how the file packs data_ (written back the same way)
     QVector<qint64> results_;
     QByteArray other_;        // the save compared with (empty: none)
     QString otherName_;

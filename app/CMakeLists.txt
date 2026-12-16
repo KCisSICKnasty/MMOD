@@ -83,6 +83,8 @@ qt_add_library(mmod_app STATIC
     value_graph.hpp
     update_check.cpp
     update_check.hpp
+    save_container.cpp
+    save_container.hpp
     save_editor.cpp
     save_editor.hpp
     save_fields.cpp
@@ -121,6 +123,11 @@ qt_add_library(mmod_app STATIC
 )
 target_include_directories(mmod_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(mmod_app PUBLIC mmod::core mmod::scripting mmod::decompiler Qt6::Widgets Qt6::Concurrent Qt6::Network advapi32 dbghelp)
+# zlib (fetched for the decompiler): RPG Maker MZ saves (save_container.cpp).
+include(FetchContent)
+FetchContent_GetProperties(zlib)
+target_link_libraries(mmod_app PRIVATE zlibstatic)
+target_include_directories(mmod_app PRIVATE ${zlib_SOURCE_DIR} ${zlib_BINARY_DIR})
 
 qt_add_executable(mmod WIN32
     main.cpp

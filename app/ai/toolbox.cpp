@@ -35,6 +35,7 @@
 #include "../cheat_library.hpp"
 #include "../mod_manager.hpp"
 #include "../usmap_file.hpp"
+#include "../save_container.hpp"
 #include "../save_fields.hpp"
 #include "../game_clock.hpp"
 #include "../lua_runtime.hpp"
@@ -701,7 +702,7 @@ QJsonArray Toolbox::definitions() {
                               {"max_lines", intProp("Default 400")}},
                              {"class"})));
     tools.append(tool("dump_game",
-                      "Copies what's in a game's files out into a new folder, readable (Unity, Godot 3 and 4, and Unreal games): the C# "
+                      "Copies what's in a game's files out into a new folder, readable (Unity, Godot 3 and 4, RPG Maker MV/MZ and Unreal games): the C# "
                       "code as C# projects (Unity Mono games; every class of the game's own assemblies, decompiled by "
                       "ILSpy; IL2CPP games: outlines of their classes, when attached to the game and after mono_connect) or a Godot game's GDScript (compiled scripts turned back into text; a Godot C# game's "
                       "code as C# projects), textures as "
@@ -709,7 +710,8 @@ QJsonArray Toolbox::definitions() {
                       "asset paths where it keeps them; exact copies are written once, and what couldn't be dumped is "
                       "said. Unreal games: a list of the files in each .pak and .utoc container (Unreal file lists), and "
                       "the .pak files that aren't Oodle-compressed or encrypted, as they are (under Files); containers "
-                      "whose list of files is encrypted are named. Only the files on disk are read (the game isn't touched; attaching isn't needed when `game` "
+                      "whose list of files is encrypted are named. RPG Maker MV/MZ games: data/ as text, js/ as scripts, "
+                      "images and sounds (encrypted ones decrypted with the game's key) and the rest under Files. Only the files on disk are read (the game isn't touched; attaching isn't needed when `game` "
                       "is given). Big games can take minutes and many GB: pick `kinds`. The output folder must be new or "
                       "empty.",
                       schema({{"output", stringProp("The folder to write into (new or empty)")},
@@ -736,7 +738,8 @@ QJsonArray Toolbox::definitions() {
                       "Files), textures (a PNG or WebP, made into the game's texture again, without mipmaps) and "
                       "decompiled GDScript (the text goes in place of the compiled script). Unity games: text assets and "
                       "textures (a PNG, made into an uncompressed texture) in the game's .assets files, not yet those in "
-                      "asset bundles. Converted sounds and models can't go back yet. The game must be closed. The game's own pack is backed up first (outside its "
+                      "asset bundles. RPG Maker MV/MZ games: each changed file in place of the game's own (images and sounds "
+                      "encrypted again where the game's are). Converted sounds and models can't go back yet. The game must be closed. The game's own pack is backed up first (outside its "
                       "folder) and each time the new one is made from that backup, so files changed back to as dumped "
                       "go back to the game's own; restore_game_files undoes it all. Refused for games with anti-cheat, "
                       "encrypted packs, packs inside the .exe, and dumps made from another version of the game. "
@@ -754,8 +757,8 @@ QJsonArray Toolbox::definitions() {
                              {"game"})));
     tools.append(tool("save_values",
                       "The named values in a game's save file, as Tools > Edit a save file shows them: JSON, key = "
-                      "value settings files, Godot's binary values and Unreal's .sav files (a SaveGame's properties, "
-                      "lists, maps and structs). Each line is a value's name, its value and its kind. Read-only; "
+                      "value settings files, Godot's binary values, Unreal's .sav files (a SaveGame's properties, "
+                      "lists, maps and structs) and RPG Maker MV/MZ saves (unpacked). Each line is a value's name, its value and its kind. Read-only; "
                       "the user changes values in the save editor (it keeps a backup).",
                       schema({{"path", stringProp("The save file")},
                               {"filter", stringProp("Only values whose name has this text in it")}},
@@ -1261,6 +1264,16 @@ ToolResult Toolbox::unrealChanges(const QJsonObject& input) {
                 .arg(lines.join('\n'))};
 }
 
+// "MV" or "MZ" when `folder` (a game's .exe folder) holds an RPG Maker MV/MZ game, else empty.
+static QString rpgMakerIn(const QString& folder) {
+    for (const QString& root : {folder, folder + QStringLiteral("/www")}) {
+        if (!QFileInfo::exists(root + QStringLiteral("/data/System.json"))) continue;
+        if (QFileInfo::exists(root + QStringLiteral("/js/rmmz_core.js"))) return QStringLiteral("MZ");
+        if (QFileInfo::exists(root + QStringLiteral("/js/rpg_core.js"))) return QStringLiteral("MV");
+    }
+    return {};
+}
+
 QString Toolbox::diagnose() const {
     if (!process_) return QStringLiteral("Not attached to a game.");
     QStringList works, doesnt, facts;
@@ -1378,6 +1391,15 @@ QString Toolbox::diagnose() const {
     } else if (QString why; godot(&why)) {
         facts << QStringLiteral("Engine: %1.").arg(QString::fromStdString(godot_->engine_name()));
         works << QStringLiteral("The scene tree and GDScript variables (Godot tab, godot: paths).");
+    } else if (const QString rm = process_->path().empty()
+                                      ? QString()
+                                      : rpgMakerIn(QFileInfo(QString::fromStdWString(process_->path())).absolutePath());
+               !rm.isEmpty()) {
+        facts << QStringLiteral("Engine: RPG Maker %1 (a JavaScript game run by NW.js).").arg(rm);
+        works << QStringLiteral("Tools > Dump game files (its data, scripts, images and sounds, decrypted) and Put edited "
+                                "files back into a game; Tools > Edit a save file opens its saves (save/*.rpgsave, "
+                                "*.rmmzsave) as named values, often the easiest way to change gold or items.");
+        doesnt << QStringLiteral("Finding values by name: MMOD has no RPG Maker tab (its game runs as JavaScript).");
     } else {
         facts << QStringLiteral("Engine: not one MMOD reads (Unreal 4.25+, Unity or Godot).");
         if (mmod::unreal::named_like_unreal(*process_)) {
@@ -2662,7 +2684,9 @@ ToolResult Toolbox::saveValuesTool(const QJsonObject& input) const {
     if (path.isEmpty() || !file.open(QIODevice::ReadOnly)) return {"Can't open the save file " + path + ".", true};
     constexpr qint64 kMost = 64 * 1024 * 1024;
     if (file.size() > kMost) return {"The save is bigger than 64 MB; MMOD reads named values only in smaller files.", true};
-    const QByteArray data = file.readAll();
+    QByteArray data = file.readAll();
+    const auto unpacked = unpack_save(data);
+    if (unpacked) data = unpacked->inside;
     const SaveFields fields = read_save_fields(data);
     if (fields.format == SaveFormat::None) {
         return {"MMOD finds no named values in this file (it may be packed, encrypted or a format of the game's own). "
@@ -2690,7 +2714,7 @@ ToolResult Toolbox::saveValuesTool(const QJsonObject& input) const {
         if (value.size() > 200) value = value.left(200) + QStringLiteral("…");
         lines << QStringLiteral("%1 = %2 (%3%4)").arg(f.path, value, kindName(f.kind), f.editable ? QString() : QStringLiteral(", can't be changed"));
     }
-    QString head = QStringLiteral("%1, %2 value(s)%3").arg(save_format_name(fields.format)).arg(matched)
+    QString head = QStringLiteral("%1, %2 value(s)%3").arg(unpacked ? save_packing_name(unpacked->packing) : save_format_name(fields.format)).arg(matched)
                        .arg(fields.truncated ? QStringLiteral(" (the file has more than MMOD lists)") : QString());
     if (matched > lines.size()) head += QStringLiteral(", the first %1 shown (use filter)").arg(lines.size());
     return ToolResult{head + ":\n" + lines.join('\n')};

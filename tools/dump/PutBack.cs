@@ -22,7 +22,7 @@ internal static class PutBack
         if (!godot && manifest.Sources.Count == 0)
         {
             throw new NotSupportedException($"MMOD can't put files back into this game yet ({manifest.Engine}); it can into Godot 4 " +
-                                            "games and Unity games' text assets and textures.");
+                                            "games, RPG Maker MV/MZ games and Unity games' text assets and textures.");
         }
         // mmod-dump.json is only a file: what it names has to stay in the game's and the dump's folders.
         bool InGame(string relative) => !Path.IsPathRooted(relative) && Program.IsInside(Path.Combine(game, relative), game);
@@ -146,16 +146,30 @@ internal static class PutBack
         return changed.Count;
     }
 
-    // Unity: the changed text assets and textures into the .assets files they came from. A file whose
-    // edits were all undone in the dump since the last time gets the game's own again.
+    // Unity: the changed text assets and textures into the .assets files they came from. RPG Maker:
+    // each changed file in place of the game's own (images and sounds encrypted again if the game's
+    // were). A file whose edits were all undone in the dump since the last time gets the game's own
+    // again.
     private static int Unity(DumpManifest manifest, List<DumpManifest.Item> changed, string game, string dump, Log log)
     {
         var byFile = new Dictionary<string, Dictionary<long, UnityPutBack.Change>>(StringComparer.OrdinalIgnoreCase);
+        var loose = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in changed)
         {
             var bytes = File.ReadAllBytes(Path.Combine(dump, item.File));
             foreach (var entry in item.Entries)
             {
+                if (item.Put == DumpManifest.Put.File || item.Put == DumpManifest.Put.RpgMaker)
+                {
+                    if (!manifest.Sources.ContainsKey(entry)) throw new InvalidDataException($"mmod-dump.json doesn't say where {item.File} goes; dump the game again.");
+                    if (item.Put == DumpManifest.Put.RpgMaker)
+                    {
+                        if (manifest.Key is not { Length: 32 } hex) throw new InvalidDataException("mmod-dump.json doesn't have the game's key; dump the game again.");
+                        bytes = RpgMakerGame.Encrypt(bytes, Convert.FromHexString(hex));
+                    }
+                    loose[entry] = bytes;
+                    continue;
+                }
                 var bar = entry.LastIndexOf('|');
                 if (bar < 0 || !long.TryParse(entry[(bar + 1)..], out var pathId) || !manifest.Sources.ContainsKey(entry[..bar]))
                 {
@@ -184,19 +198,22 @@ internal static class PutBack
         }
         // Files changed before but not now: back to the game's own.
         var reset = manifest.Sources.Keys
-                                    .Where(f => !byFile.ContainsKey(f) && backup.Find(f) is { } e && current[f] != e.OriginalSha256)
+                                    .Where(f => !byFile.ContainsKey(f) && !loose.ContainsKey(f) && backup.Find(f) is { } e &&
+                                                current[f] != e.OriginalSha256)
                                     .ToList();
-        foreach (var file in byFile.Keys.Concat(reset)) GameBackup.EnsureGameClosed(game, Path.Combine(game, file));
+        var files = byFile.Keys.Concat(loose.Keys).Concat(reset).ToList();
+        foreach (var file in files) GameBackup.EnsureGameClosed(game, Path.Combine(game, file));
         var done = 0;
-        foreach (var file in byFile.Keys.Concat(reset))
+        foreach (var file in files)
         {
-            log.Progress(done, byFile.Count + reset.Count, $"Putting files back: {file}");
+            log.Progress(done, files.Count, $"Putting files back: {file}");
             var (original, _) = backup.Original(file, current[file], log.Note);
             GameBackup.EnsureSpace(game, new FileInfo(original).Length * 2, $"the game's new {Path.GetFileName(file)}");
             var temp = backup.TempFor(file);
             try
             {
                 if (byFile.TryGetValue(file, out var changes)) UnityPutBack.Write(game, original, temp, changes);
+                else if (loose.TryGetValue(file, out var bytes)) File.WriteAllBytes(temp, bytes);
                 else File.Copy(original, temp, true);
                 backup.Replace(file, dump);
             }

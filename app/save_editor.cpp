@@ -426,6 +426,11 @@ bool SaveEditor::openFile(const QString& path, QString* error) {
         return false;
     }
     data_ = file.readAll();
+    packing_ = SavePacking::None;
+    if (auto unpacked = unpack_save(data_)) {
+        packing_ = unpacked->packing;
+        data_ = std::move(unpacked->inside);
+    }
     const QString was = path_;
     path_ = QFileInfo(path).absoluteFilePath();
     if (was.compare(path_, Qt::CaseInsensitive) != 0) {
@@ -440,7 +445,11 @@ bool SaveEditor::openFile(const QString& path, QString* error) {
     hex_->setMarks({});
     hex_->select(-1, 1);
     showResults();
-    fileLabel_->setText(tr("%1 (%L2 bytes)").arg(QDir::toNativeSeparators(path_)).arg(data_.size()));
+    fileLabel_->setText(packing_ == SavePacking::None
+                            ? tr("%1 (%L2 bytes)").arg(QDir::toNativeSeparators(path_)).arg(data_.size())
+                            : tr("%1 (%2: shown unpacked, %L3 bytes; saving packs it again)")
+                                  .arg(QDir::toNativeSeparators(path_), save_packing_name(packing_))
+                                  .arg(data_.size()));
     refreshFields();
     views_->setCurrentIndex(fields_.format != SaveFormat::None ? 0 : 1);
     updateTitle();
@@ -627,7 +636,8 @@ int SaveEditor::compareWith(const QString& otherPath, QString* error) {
         if (error) *error = tr("Can't open %1: %2").arg(QDir::toNativeSeparators(otherPath), file.errorString());
         return -1;
     }
-    const QByteArray other = file.readAll();
+    QByteArray other = file.readAll();
+    if (auto unpacked = unpack_save(other)) other = std::move(unpacked->inside);
     other_ = other;
     otherName_ = QFileInfo(otherPath).fileName();
     // Named values: which differ (or are only in one of them).
@@ -728,8 +738,13 @@ bool SaveEditor::save(QString* error) {
         if (error) *error = tr("Couldn't keep a backup at %1, so the file wasn't changed.").arg(QDir::toNativeSeparators(backupPath()));
         return false;
     }
+    const auto bytes = pack_save(data_, packing_);
+    if (!bytes) {
+        if (error) *error = tr("The changed save couldn't be packed again (it isn't text any more), so the file wasn't changed.");
+        return false;
+    }
     QSaveFile file(path_);
-    if (!file.open(QIODevice::WriteOnly) || file.write(data_) != data_.size() || !file.commit()) {
+    if (!file.open(QIODevice::WriteOnly) || file.write(*bytes) != bytes->size() || !file.commit()) {
         if (error) *error = tr("Couldn't write %1: %2").arg(QDir::toNativeSeparators(path_), file.errorString());
         return false;
     }

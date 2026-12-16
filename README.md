@@ -59,8 +59,9 @@ Scan for an *unknown initial value*, then *decreased* or *increased* as it chang
 - **Load mod DLLs:** inject a DLL made for the game, with a warning that shows who signed it, whether
   it was downloaded, and its SHA-256 to look up first.
 - **Dump game files:** a Unity game's C# code as C# projects or a Godot game's GDScript, textures
-  as PNG, models as OBJ and sounds as OGG/WAV/MP3; an Unreal game's .pak and .utoc files listed (reads the files on disk; the game isn't touched).
-  Then put the files you edited back into the game (Godot 4 games, Unity text and textures), with a
+  as PNG, models as OBJ and sounds as OGG/WAV/MP3; an RPG Maker MV/MZ game's data, scripts, images
+  and sounds (decrypted); an Unreal game's .pak and .utoc files listed (reads the files on disk; the game isn't touched).
+  Then put the files you edited back into the game (Godot 4 and RPG Maker games, Unity text and textures), with a
   backup and undo.
 - **Trainers:** export what you made as a standalone trainer with hotkeys, settings and game
   functions, for people who don't have MMOD.
@@ -605,7 +606,11 @@ the source and how to contribute.
   and how it's kept (in `Unreal file lists`), and the `.pak` files stored as they are or
   zlib-compressed copied out under `Files` (config files, for one). Files compressed with Oodle
   (Epic's own, closed) and Unreal 5's IoStore containers are listed only, and a container whose
-  list of files is encrypted is named. Only the files on disk are read: the game can be running or
+  list of files is encrypted is named. RPG Maker MV and MZ games: the database, maps and events
+  (`data/*.json`) under Text, the engine's and plugins' JavaScript under Scripts, images as PNG and
+  sounds as OGG/M4A (encrypted ones, `.rpgmvp`/`.png_` and the rest, decrypted with the game's key,
+  or with the key worked out from an image when the game doesn't keep it) and the other files under
+  Files. Only the files on disk are read: the game can be running or
   not and isn't touched, and nothing is written into its folder. Big games can come to many
   gigabytes: tick only what you want. It shows the free space, its progress, and can be stopped.
   Needs the .NET runtime (8 or newer).
@@ -617,7 +622,8 @@ the source and how to contribute.
   `.pck` so far: files dumped as they are (text, data, everything under `Files`), textures (edit
   the PNG or WebP; the game gets it without mipmaps) and GDScript (your text goes in place of the
   compiled script). Unity games: text assets and textures (edit the PNG; the game gets it as an
-  uncompressed texture) in the game's `.assets` files, not yet those in asset bundles. Converted
+  uncompressed texture) in the game's `.assets` files, not yet those in asset bundles. RPG Maker
+  MV/MZ games: every file (images and sounds encrypted again where the game's are). Converted
   sounds and models can't go back yet. Close the game first. The game's
   own pack (or `.assets` file) is copied to `%LOCALAPPDATA%\MMOD\Game backups` before the first change, and each time
   the new pack is made from that copy, so an edit you undo in the dump folder is undone in the game
@@ -654,7 +660,8 @@ the source and how to contribute.
   Godot's own binary save format (`store_var`, Godot 3 and 4), and Unreal's own saves (`.sav`
   files starting with `GVAS`, Unreal 4 and 5): the SaveGame's properties by name, with lists, maps
   and structs opened up (`Inventory[2].Count`, `Stats{Kills}`), found by what's in the file rather
-  than its name. Double-click a value to change it; only that value's bytes change, so the rest of
+  than its name. RPG Maker saves (MV's `.rpgsave`, MZ's `.rmmzsave`) are shown unpacked, as their
+  JSON, and packed the same way again when saved. Double-click a value to change it; only that value's bytes change, so the rest of
   the file (order, spacing, comments) stays as it was. A whole number stays whole. **Compare with**
   also highlights the named values that differ from the other save. **Bytes** is the hex view.
 - **Unity PlayerPrefs:** Tools > **Edit Unity PlayerPrefs** lists the Unity games on this PC that

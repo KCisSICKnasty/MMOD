@@ -22,6 +22,8 @@ internal sealed class DumpManifest
         public const string Script = "script";    // a decompiled script: the text goes in its place
         public const string UnityText = "unity-text";        // a Unity text asset's text
         public const string UnityTexture = "unity-texture";  // a PNG, made into the Unity texture again
+        public const string File = "file";                   // a loose game file, as it is (RPG Maker)
+        public const string RpgMaker = "rpgmaker";           // an RPG Maker image or sound, encrypted again with the key
     }
 
     public sealed class Item
@@ -41,9 +43,11 @@ internal sealed class DumpManifest
     [JsonPropertyName("pack")] public string? Pack { get; set; }  // relative to the game's folder
     [JsonPropertyName("packSize")] public long PackSize { get; set; }
     [JsonPropertyName("packSha256")] public string? PackSha256 { get; set; }
-    // Unity: each game file things came from (relative to the game's folder), with its SHA-256.
+    // Unity and RPG Maker: each game file things came from (relative to the game's folder), with its SHA-256.
     [JsonPropertyName("sources")] public Dictionary<string, string> Sources { get; set; } = new();
     [JsonPropertyName("files")] public List<Item> Files { get; set; } = new();
+    // RPG Maker: the key its images and sounds are encrypted with (hex), to encrypt edited ones again.
+    [JsonPropertyName("key")] public string? Key { get; set; }
 
     private readonly object lock_ = new();
 
@@ -60,6 +64,11 @@ internal sealed class DumpManifest
             Sha256 = Sha256Of(path),
         };
         lock (lock_) Files.Add(item);
+    }
+
+    public void AddSource(string relative, string sha256)
+    {
+        lock (lock_) Sources[relative] = sha256;
     }
 
     public void Save(string output)
