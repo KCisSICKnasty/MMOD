@@ -36,6 +36,12 @@ ILSpy's decompiler (ICSharpCode.Decompiler 11.2, in csharp/ and dump/)  -  Copyr
   System.Collections.Immutable and System.Reflection.Metadata from .NET, Copyright (c) .NET
   Foundation and Contributors, MIT License (licenses/dotnet-runtime-LICENSE.txt).
 
+Roslyn, the .NET Compiler Platform (Microsoft.CodeAnalysis.CSharp 4.14, in csharp/, compiles edited
+  C# methods)  -  Copyright (c) .NET Foundation and Contributors. MIT License (licenses/Roslyn-LICENSE.txt)
+
+Mono.Cecil 0.11 (in csharp/)  -  Copyright (c) 2008-2015 Jb Evain, Copyright (c) 2008-2011 Novell, Inc.
+  MIT License (licenses/Mono.Cecil-LICENSE.txt)
+
 AssetsTools.NET 3.0 and AssetsTools.NET.Texture (in dump/)  -  Copyright (c) 2020 nesrak1
   MIT License (licenses/AssetsTools.NET-LICENSE.txt)
 

@@ -12,6 +12,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <list>
 #include <string>
 #include <vector>
 
@@ -49,6 +51,7 @@ struct Method {
     // them; *exception set to throw). Null: not callable here.
     std::vector<Type*> param_types{};
     void* (*invoke)(void* self, void** params, void** exception) = nullptr;
+    U32 token = 0;  // its MethodDef token (mono_get_method), where the tests need one
 };
 
 struct VTable {
@@ -85,6 +88,7 @@ struct Image {
     std::vector<Class*> classes;  // in TypeDef order, from row 2 (row 1 is <Module>)
     std::vector<std::string> strings;
     Table typedefs{this, 0x02};
+    Table methoddefs{this, 0x06};
     Table nested{this, 0x29};
     // What this assembly refers to elsewhere: assemblies by name, and types in them (each with the
     // AssemblyRef row it's in and the class Mono resolves it to).
@@ -217,6 +221,10 @@ constexpr std::uint32_t kHeader = 2 * sizeof(void*);
 __declspec(noinline) void take_damage(PlayerObject* self, float amount) {
     self->health = self->health - amount;
 }
+// Editing C#: what the "compiled" edit of TakeDamage runs (see mono_domain_assembly_open).
+__declspec(noinline) void edited_take_damage(PlayerObject* self, float) {
+    self->health = 777.0f;
+}
 __declspec(noinline) float get_health(PlayerObject* self) {
     return self->health;
 }
@@ -244,7 +252,11 @@ struct World {
     // loader loads its patched copy of Unity's and the file's is loaded too): its GameObject isn't
     // the game objects' class. The game's code refers to the real one (Assembly-CSharp's TypeRef).
     Image unused{"mscorlib", "C:\\FakeGame\\Game_Data\\Managed\\unused\\mscorlib.dll"};
-    std::vector<Assembly> assemblies{{&unused}, {&corlib}, {&game}};
+    std::deque<Assembly> assemblies{{&unused}, {&corlib}, {&game}};  // a deque: loading more keeps these where they are
+    // Assemblies MMOD loaded (its compiled C# edits), with their one class each.
+    std::list<Image> loaded;
+    std::list<Class> loadedClasses;
+    std::list<std::string> loadedNames;
     Class object{"System", "Object", &corlib, 0x02000002, nullptr, nullptr, kHeader, false, nullptr, {}, {}};
     Class string{"System", "String", &corlib, 0x02000003, &object, nullptr, kHeader + 4, false, nullptr, {}, {}};
     Class player{"Game", "PlayerStats", &game, 0x02000002, &object, nullptr, sizeof(PlayerObject), false, nullptr, {}, {}};
@@ -371,6 +383,7 @@ struct World {
         player.methods = {{"TakeDamage", "single", "amount", 0x86, 1, &nothing, &player, reinterpret_cast<void*>(&take_damage),
                            {&single}, &callTakeDamage},
                           {"get_Health", "", nullptr, 0x886, 0, &single, &player, reinterpret_cast<void*>(&get_health)}};
+        player.methods[0].token = 0x06000005;  // as in the sample assembly (tools/csharp_sample)
         inventory.fields = {{"coins", &int32, O(InventoryObject, coins), 0x06}, {"items", &int32, O(InventoryObject, items), 0x06}};
         manager.fields = {{"instance", &manager.type, 0x00, 0x16}, {"difficulty", &difficulty.type, O(ManagerStatics, difficulty), 0x16},
                           {"MaxPlayers", &int32, 0x00, 0x56}, {"player", &player.type, O(ManagerObject, player), 0x06},
@@ -571,11 +584,46 @@ EXPORT void mono_assembly_foreach(void (*func)(void*, void*), void* user) {
     for (auto& a : world().assemblies) func(&a, user);
 }
 EXPORT void* mono_assembly_get_image(void* assembly) { return static_cast<Assembly*>(assembly)->image; }
+// An edit MMOD compiled (MMODEdit....dll): "loaded" as an image with the class Game.<its name>,
+// whose __Edited_06000005 (the edit of PlayerStats.TakeDamage) runs edited_take_damage. The file
+// isn't read; it only has to be there.
+EXPORT void* mono_domain_assembly_open(void*, const char* path) {
+    const std::string file = path ? path : "";
+    std::string stem = file.substr(file.find_last_of("\\/") + 1);
+    stem = stem.substr(0, stem.rfind('.'));
+    if (stem.rfind("MMODEdit", 0) != 0 || GetFileAttributesA(file.c_str()) == INVALID_FILE_ATTRIBUTES) return nullptr;
+    World& w = world();
+    for (Assembly& a : w.assemblies) {
+        if (stem == a.image->name) return &a;
+    }
+    const std::string& name = w.loadedNames.emplace_back(stem);
+    Image& image = w.loaded.emplace_back();
+    image.name = name.c_str();
+    image.file = w.loadedNames.emplace_back(file).c_str();
+    Class& c = w.loadedClasses.emplace_back(Class{"Game", name.c_str(), &image, 0x02000002, &w.object, nullptr, kHeader, false,
+                                                 nullptr, {}, {}});
+    c.methods = {{"__Edited_06000005", "Game.PlayerStats,single", nullptr, 0x96, 2, &w.nothing, &c,
+                  reinterpret_cast<void*>(&edited_take_damage)}};
+    c.vtable = {&c, c.statics};
+    c.type = {0x12, nullptr, &c};
+    image.classes = {&c};
+    w.assemblies.push_back({&image});
+    return &w.assemblies.back();
+}
+EXPORT void* mono_get_method(void* image, U32 token, void*) {
+    for (Class* c : static_cast<Image*>(image)->classes) {
+        for (Method& m : c->methods) {
+            if (m.token == token) return &m;
+        }
+    }
+    return nullptr;
+}
 EXPORT const char* mono_image_get_name(void* image) { return static_cast<Image*>(image)->name; }
 EXPORT const char* mono_image_get_filename(void* image) { return static_cast<Image*>(image)->file; }
 EXPORT const void* mono_image_get_table_info(void* image, int id) {
     auto* i = static_cast<Image*>(image);
     if (id == 0x02) return &i->typedefs;
+    if (id == 0x06) return &i->methoddefs;
     if (id == 0x29) return &i->nested;
     if (id == 0x01) return &i->typerefs;
     if (id == 0x23) return &i->asmrefs;
@@ -584,6 +632,7 @@ EXPORT const void* mono_image_get_table_info(void* image, int id) {
 EXPORT int mono_table_info_get_rows(const void* table) {
     const auto* t = static_cast<const Table*>(table);
     if (t->id == 0x02) return static_cast<int>(t->image->classes.size()) + 1;
+    if (t->id == 0x06) return 64;  // enough rows for the sample assembly's method tokens
     if (t->id == 0x01) return static_cast<int>(t->image->typeRefs.size());
     if (t->id == 0x23) return static_cast<int>(t->image->assemblyRefs.size());
     int nested = 0;

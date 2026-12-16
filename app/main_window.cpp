@@ -85,6 +85,7 @@
 #include "scan_panel.hpp"
 #include "theme.hpp"
 #include "csharp_source.hpp"
+#include "csharp_edit.hpp"
 #include "decompile_panel.hpp"
 #include "getting_started.hpp"
 #include "dump_dialog.hpp"
@@ -215,10 +216,49 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         const auto code = csharpSourceInGame(*client, className, method, &error);
         QApplication::restoreOverrideCursor();
         const QString what = method.isEmpty() ? className : className + "." + method;
-        decompilePanel_->showText(code ? tr("C# source of %1 (from the game's assembly, by ILSpy's decompiler)").arg(what)
-                                       : tr("No C# source for %1").arg(what),
-                                  code ? *code : QStringLiteral("// ") + error);
+        if (!code) {
+            decompilePanel_->showText(tr("No C# source for %1").arg(what), QStringLiteral("// ") + error);
+        } else {
+            decompilePanel_->showCSharp(tr("C# source of %1 (from the game's assembly, by ILSpy's decompiler)").arg(what), *code,
+                                        className, method);
+            const int edited = CSharpEdits::instance().edits(process_->pid(), className).size();
+            decompilePanel_->setCSharpStatus(edited ? tr("%n method(s) of %1 run edited in the game (the code shown is the "
+                                                         "game's own).", nullptr, edited).arg(className)
+                                                    : QString(),
+                                             false, edited > 0);
+        }
         tabs_->setCurrentWidget(decompilePanel_);
+    });
+    connect(decompilePanel_, &DecompilePanel::csharpApplyRequested, this,
+            [this](const QString& className, const QString& method, const QString& shown, const QString& edited) {
+                auto client = process_ ? MonoLink::instance().client(process_->pid()) : nullptr;
+                if (!client) {
+                    decompilePanel_->setCSharpStatus(tr("Not connected to the game's C# code any more."), true,
+                                                     false);
+                    return;
+                }
+                QString error;
+                QApplication::setOverrideCursor(Qt::WaitCursor);
+                const auto names = CSharpEdits::instance().apply(*client, *process_, className, method, shown, edited, &error);
+                QApplication::restoreOverrideCursor();
+                const bool any = !CSharpEdits::instance().edits(process_->pid(), className).isEmpty();
+                if (!names) {
+                    decompilePanel_->setCSharpStatus(error, true, any);
+                    return;
+                }
+                const QString list = names->join(QStringLiteral(", "));
+                decompilePanel_->setCSharpStatus(
+                    tr("Applied: %1 run(s) as edited in the game. Revoke puts the game's own code back. Where the game "
+                       "had already built a method into another one, that place keeps the old code.").arg(list),
+                    false, true);
+                log(tr("Edited C# in the game: %1 of %2.").arg(list, className));
+            });
+    connect(decompilePanel_, &DecompilePanel::csharpRevokeRequested, this, [this](const QString& className) {
+        if (!process_) return;
+        const int count = CSharpEdits::instance().revoke(*process_, className);
+        decompilePanel_->setCSharpStatus(tr("Revoked: the game's own code of %n method(s) runs again.", nullptr, count), false,
+                                         false);
+        log(tr("Put back the game's own code of %n edited C# method(s) of %1.", nullptr, count).arg(className));
     });
     connect(memoryPanel_, &MemoryPanel::decompileRequested, this, decompile);
     connect(decompilePanel_, &DecompilePanel::logMessage, this, &MainWindow::log);
@@ -1484,6 +1524,13 @@ void MainWindow::detach() {
     scriptsPanel_->setProcess(nullptr, {});
     if (speedBox_) speedBox_->hide();
     assistantPanel_->assistant()->stop();  // a tool may be using the process
+    // Edited C# methods get the game's own code back (MMOD couldn't revoke them once detached).
+    if (process_->is_running()) {
+        if (const int revoked = CSharpEdits::instance().revoke(*process_)) {
+            log(tr("Put back the game's own code of %n edited C# method(s).", nullptr, revoked));
+        }
+    }
+    CSharpEdits::instance().forget(process_->pid());
     // The C# connection: the helper leaves the game too, unless the speedhack still needs it (then
     // the game clock decides, just below).
     MonoLink::instance().disconnect(*process_, !gameClock_->active());

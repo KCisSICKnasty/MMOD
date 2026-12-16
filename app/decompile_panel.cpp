@@ -24,6 +24,7 @@
 #include <QPlainTextEdit>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QSignalBlocker>
 #include <QSplitter>
 #include <QSyntaxHighlighter>
 #include <QTreeWidget>
@@ -586,7 +587,56 @@ DecompilePanel::DecompilePanel(QWidget* parent) : QWidget(parent) {
     new CHighlighter(view_->document());
     splitter->addWidget(fileSide_);
     auto* right = new QSplitter(Qt::Vertical, splitter);
-    right->addWidget(view_);
+    // The code, and under it (for a Mono game's C# source) editing it in the game.
+    auto* viewBox = new QWidget(right);
+    auto* viewLayout = new QVBoxLayout(viewBox);
+    viewLayout->setContentsMargins(0, 0, 0, 0);
+    view_->setParent(viewBox);
+    viewLayout->addWidget(view_, 1);
+    csharpBar_ = new QWidget(viewBox);
+    csharpBar_->setObjectName(QStringLiteral("csharpEditBar"));
+    auto* bar = new QHBoxLayout(csharpBar_);
+    bar->setContentsMargins(0, 0, 0, 0);
+    csharpEdit_ = new QPushButton(tr("Edit"), csharpBar_);
+    csharpEdit_->setObjectName(QStringLiteral("csharpEditButton"));
+    csharpEdit_->setCheckable(true);
+    csharpEdit_->setToolTip(tr("Change the code of the methods shown, then Apply to the game. Only what's inside methods "
+                               "can change (not fields, names or parameters)."));
+    csharpApply_ = new QPushButton(tr("Apply to the game"), csharpBar_);
+    csharpApply_->setObjectName(QStringLiteral("csharpApplyButton"));
+    csharpApply_->setToolTip(tr("Compiles the changed methods and makes the game run them instead of its own, until you "
+                                "Revoke or the game closes. Nothing on disk changes."));
+    csharpRevoke_ = new QPushButton(tr("Revoke"), csharpBar_);
+    csharpRevoke_->setObjectName(QStringLiteral("csharpRevokeButton"));
+    csharpRevoke_->setToolTip(tr("Puts back the game's own code of this class's edited methods"));
+    csharpStatus_ = new QLabel(csharpBar_);
+    csharpStatus_->setObjectName(QStringLiteral("csharpEditStatus"));
+    csharpStatus_->setWordWrap(true);
+    csharpStatus_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    bar->addWidget(csharpEdit_);
+    bar->addWidget(csharpApply_);
+    bar->addWidget(csharpRevoke_);
+    bar->addWidget(csharpStatus_, 1);
+    viewLayout->addWidget(csharpBar_);
+    csharpBar_->hide();
+    csharpApply_->setEnabled(false);
+    csharpRevoke_->setEnabled(false);
+    connect(csharpEdit_, &QPushButton::toggled, this, [this](bool on) {
+        view_->setReadOnly(!on);
+        if (on) view_->setFocus();
+        csharpApply_->setEnabled(on && view_->toPlainText().trimmed() != csharpShown_.trimmed());
+    });
+    connect(view_, &QPlainTextEdit::textChanged, this, [this] {
+        if (!csharpShown_.isEmpty()) {
+            csharpApply_->setEnabled(csharpEdit_->isChecked() && view_->toPlainText().trimmed() != csharpShown_.trimmed());
+        }
+    });
+    connect(csharpApply_, &QPushButton::clicked, this, [this] {
+        csharpStatus_->setText(tr("Compiling…"));
+        emit csharpApplyRequested(csharpClass_, csharpMethod_, csharpShown_, view_->toPlainText());
+    });
+    connect(csharpRevoke_, &QPushButton::clicked, this, [this] { emit csharpRevokeRequested(csharpClass_); });
+    right->addWidget(viewBox);
     auto* resultsBox = new QWidget(right);
     auto* resultsLayout = new QVBoxLayout(resultsBox);
     resultsLayout->setContentsMargins(0, 0, 0, 0);
@@ -703,6 +753,7 @@ QString DecompilePanel::code() const {
 }
 
 void DecompilePanel::show(const Decompiled& d, const QString& where) {
+    endCSharp();
     shownStart_ = d.start;
     shownInFile_ = false;
     whatLabel_->setText(where);
@@ -986,10 +1037,41 @@ bool DecompilePanel::renameShown(const QString& name, const QString& note, QStri
 }
 
 void DecompilePanel::showText(const QString& title, const QString& text) {
+    endCSharp();
     shownStart_ = 0;
     shownInFile_ = false;
     whatLabel_->setText(title);
     view_->setPlainText(text.trimmed());
+}
+
+void DecompilePanel::showCSharp(const QString& title, const QString& text, const QString& className, const QString& method) {
+    showText(title, text);
+    csharpClass_ = className;
+    csharpMethod_ = method;
+    csharpShown_ = text.trimmed();
+    csharpStatus_->clear();
+    csharpBar_->show();
+}
+
+void DecompilePanel::setCSharpStatus(const QString& text, bool problem, bool edited) {
+    csharpStatus_->setText(text);
+    csharpStatus_->setStyleSheet(problem ? QStringLiteral("color: #e06c75;") : QString());
+    csharpRevoke_->setEnabled(edited);
+    if (!problem) csharpApply_->setEnabled(false);
+}
+
+// Anything else shown: the code is read-only again.
+void DecompilePanel::endCSharp() {
+    if (!csharpBar_) return;
+    csharpBar_->hide();
+    csharpClass_.clear();
+    csharpMethod_.clear();
+    csharpShown_.clear();
+    const QSignalBlocker block(csharpEdit_);
+    csharpEdit_->setChecked(false);
+    csharpApply_->setEnabled(false);
+    csharpRevoke_->setEnabled(false);
+    view_->setReadOnly(true);
 }
 
 // ---- Navigation -------------------------------------------------------------------------------

@@ -72,6 +72,12 @@ public:
     bool openResult(int row, QString* error = nullptr);
     // Shows text that isn't decompiled machine code (a Unity game's C# source).
     void showText(const QString& title, const QString& text);
+    // A Unity (Mono) game's C# source of `className` (or of its `method`), which can be edited and
+    // applied to the game (csharpApplyRequested) and revoked (csharpRevokeRequested).
+    void showCSharp(const QString& title, const QString& text, const QString& className, const QString& method);
+    // What became of applying or revoking (shown under the code); `edited`: the class has edits in the game.
+    void setCSharpStatus(const QString& text, bool problem, bool edited);
+    QString csharpClass() const { return csharpClass_; }
     // Gives the function shown your name and note (saved with the project), and shows it again.
     bool renameShown(const QString& name, const QString& note, QString* error = nullptr);
 
@@ -104,6 +110,9 @@ public:
 
 signals:
     void logMessage(const QString& message);
+    // `shown` is the C# as MMOD showed it, `edited` the user's version of it.
+    void csharpApplyRequested(const QString& className, const QString& method, const QString& shown, const QString& edited);
+    void csharpRevokeRequested(const QString& className);
     void browseMemoryRequested(quint64 address);
 
 private:
@@ -147,6 +156,14 @@ private:
     QTreeWidget* functions_ = nullptr;
     QWidget* fileSide_ = nullptr;
     QPlainTextEdit* view_ = nullptr;
+    // Editing C# (showCSharp).
+    QWidget* csharpBar_ = nullptr;
+    QPushButton* csharpEdit_ = nullptr;
+    QPushButton* csharpApply_ = nullptr;
+    QPushButton* csharpRevoke_ = nullptr;
+    QLabel* csharpStatus_ = nullptr;
+    QString csharpClass_, csharpMethod_, csharpShown_;
+    void endCSharp();
     QLabel* resultsLabel_ = nullptr;
     QTreeWidget* results_ = nullptr;
 };

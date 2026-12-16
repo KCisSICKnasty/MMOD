@@ -1,5 +1,15 @@
 # Changes
 
+## Next
+
+- **Edit a Mono game's C# while it runs.** Under a class's or method's C# source (Unity tab), press
+  **Edit**, change the code inside its methods or properties, and **Apply to the game**: the game
+  runs your version from then on. **Revoke** puts the game's own code back (so do detaching and
+  closing the game); nothing on disk changes. Mistakes are shown with their line. `base.` calls
+  work; fields, names, parameters, new methods and constructors can't be changed, and generic
+  methods can't be edited. Short methods the game had already built into others keep their old
+  code there. IL2CPP games have no C# to edit.
+
 ## 1.8.0 (2026-12-11)
 
 - **Cheat settings:** a library cheat's numbers are boxes under it in the Scripts tab: how strong

@@ -3,6 +3,7 @@
 //
 //   MMOD-CSharp type   <assembly.dll> <Namespace.Class>             the whole class
 //   MMOD-CSharp method <assembly.dll> <Namespace.Class> <Method>    one method (all its overloads)
+//   MMOD-CSharp edit ...                                             edited methods, compiled (Edit.cs)
 //
 // Nested classes are written Outer+Inner. The C# goes to standard output (UTF-8); on a problem,
 // a one-line message goes to standard error and the exit code is 2. Other assemblies the code uses
@@ -21,6 +22,7 @@ internal static class Program
     private static int Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
+        if (args.Length > 0 && args[0] == "edit") return Edit.Run(args);
         try
         {
             if (args.Length < 3 || (args[0] != "type" && args[0] != "method") || (args[0] == "method" && args.Length < 4))

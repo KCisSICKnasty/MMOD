@@ -1475,6 +1475,28 @@ std::optional<Address> Client::compile(Address method, std::string* error) {
     return at;
 }
 
+std::optional<Address> Client::method_by_token(Address image, std::uint32_t token, std::string* error) {
+    const auto reply = ask("method " + hex(image) + "\t" + hex(token), error);
+    if (!reply) return std::nullopt;
+    const Address at = hexNumber(*reply);
+    if (!at) {
+        if (error) *error = "The helper didn't find that method.";
+        return std::nullopt;
+    }
+    return at;
+}
+
+std::optional<Address> Client::load_assembly(const std::string& path, std::string* error) {
+    const auto reply = ask("load " + path, error);
+    if (!reply) return std::nullopt;
+    const Address image = hexNumber(*reply);
+    if (!image) {
+        if (error) *error = "The game didn't load " + path + ".";
+        return std::nullopt;
+    }
+    return image;
+}
+
 std::optional<Address> Client::method_address(std::string_view text, std::string* error) {
     const auto m = method_named(text, error);
     if (!m) return std::nullopt;

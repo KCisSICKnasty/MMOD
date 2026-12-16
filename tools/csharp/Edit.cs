@@ -1,0 +1,475 @@
+// MMOD-CSharp edit: a Unity (Mono) game's methods, edited as C#, compiled into a small assembly that
+// MMOD loads into the game and points the game's methods at (see app/csharp_edit.cpp).
+//
+//   MMOD-CSharp edit <assembly.dll> <Namespace.Class> <shown.cs> <edited.cs> <out.dll> <name>
+//
+// shown.cs is the C# MMOD showed (a class, or a method with its overloads), edited.cs the same text
+// after the user's changes. Only the code inside methods and properties may change (and the using
+// lines): each changed method (or property get / set) becomes a static method of the class <Namespace>.<name> in the assembly <name>,
+// taking the object as its first parameter (__this), so it reads the game's own fields. Mono doesn't
+// check private access, so the references are made public in memory before compiling.
+//
+// Standard output, one line per changed method:
+//   edit <method token, hex>\t<replacement method>\t<method name, or "Property (get)" / "(set)">
+// On a problem the exit code is 2 and the reason goes to standard error (lines of the edited text
+// numbered from 1).
+
+using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
+using System.Text;
+using ICSharpCode.Decompiler;
+using ICSharpCode.Decompiler.CSharp;
+using ICSharpCode.Decompiler.Metadata;
+using ICSharpCode.Decompiler.TypeSystem;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
+using DecompilerTypeKind = ICSharpCode.Decompiler.TypeSystem.TypeKind;
+using IMethod = ICSharpCode.Decompiler.TypeSystem.IMethod;
+using ITypeDefinition = ICSharpCode.Decompiler.TypeSystem.ITypeDefinition;
+using ISymbol = Microsoft.CodeAnalysis.ISymbol;
+using ITypeSymbol = Microsoft.CodeAnalysis.ITypeSymbol;
+using MetadataReference = Microsoft.CodeAnalysis.MetadataReference;
+
+namespace MMOD.CSharp;
+
+internal sealed class EditFailed(string message) : Exception(message);
+
+// base.X() in an edited method, at this line of the replacement's source.
+internal sealed class BaseUsed(int line) : Exception
+{
+    public int Line { get; } = line;
+}
+
+internal static class Edit
+{
+    private const string Wrapper = "__MMODShown";
+
+    public static int Run(string[] args)
+    {
+        if (args.Length < 7)
+        {
+            Console.Error.WriteLine("Usage: MMOD-CSharp edit <assembly> <Namespace.Class> <shown.cs> <edited.cs> <out.dll> <name>");
+            return 2;
+        }
+        try
+        {
+            foreach (var line in Compile(args[1], args[2], File.ReadAllText(args[3]), File.ReadAllText(args[4]), args[5], args[6]))
+                Console.Out.WriteLine(line);
+            return 0;
+        }
+        catch (EditFailed e)
+        {
+            Console.Error.WriteLine(e.Message);
+            return 2;
+        }
+    }
+
+    // The replacement assembly's lines (see the top), or EditFailed.
+    public static List<string> Compile(string assemblyPath, string className, string shown, string edited, string outDll, string name)
+    {
+        if (!File.Exists(assemblyPath)) throw new EditFailed($"The assembly {assemblyPath} doesn't exist.");
+        var shownTree = Parse(shown, out _);
+        var editedTree = Parse(edited, out int wrapperLines);
+        var parseErrors = editedTree.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToList();
+        if (parseErrors.Count > 0) throw new EditFailed(Describe(parseErrors[0], l => l - wrapperLines));
+
+        // Constructors run once, as the object is made: editing them isn't possible yet.
+        var shownCtors = shownTree.GetRoot().DescendantNodes().OfType<ConstructorDeclarationSyntax>().ToList();
+        var editedCtors = editedTree.GetRoot().DescendantNodes().OfType<ConstructorDeclarationSyntax>().ToList();
+        for (int i = 0; i < Math.Min(shownCtors.Count, editedCtors.Count); i++)
+        {
+            if (shownCtors[i].NormalizeWhitespace().ToFullString() != editedCtors[i].NormalizeWhitespace().ToFullString())
+                throw new EditFailed($"Line {Line(editedCtors[i]) - wrapperLines}: constructors (where {editedCtors[i].Identifier.Text} objects are made) can't be edited, only methods and properties.");
+        }
+        // Only method bodies may change: the rest (fields, names, parameters) must stay as shown.
+        var a = Skeleton(shownTree);
+        var b = Skeleton(editedTree);
+        if (a != b) throw new EditFailed("Only the code inside methods and properties can be changed, not fields, names, parameters or new methods. " +
+                                         FirstDifference(a, b));
+        var simple = className[(className.LastIndexOfAny(['.', '+']) + 1)..];
+        var shownCode = CodeOf(shownTree, simple);
+        var editedCode = CodeOf(editedTree, simple);
+        var changed = new List<(Code shown, Code edited)>();
+        for (int i = 0; i < shownCode.Count && i < editedCode.Count; i++)
+        {
+            if (Text(shownCode[i].Body) != Text(editedCode[i].Body)) changed.Add((shownCode[i], editedCode[i]));
+        }
+        if (changed.Count == 0)
+        {
+            // Changed code of a class inside it: that class is edited from its own C# source.
+            var inner = Changed(shownTree, editedTree, simple);
+            throw new EditFailed(inner != null
+                ? $"{inner} is a class of its own inside {simple}: show {inner}'s C# source to edit its code."
+                : "Nothing changed in the methods of " + simple + ".");
+        }
+
+        var dir = Path.GetDirectoryName(Path.GetFullPath(assemblyPath))!;
+        var module = new PEFile(assemblyPath);
+        var resolver = new UniversalAssemblyResolver(assemblyPath, false, module.DetectTargetFrameworkId());
+        resolver.AddSearchDirectory(dir);
+        var decompiler = new CSharpDecompiler(assemblyPath, resolver, new DecompilerSettings { ThrowOnAssemblyResolveErrors = false });
+        var type = decompiler.TypeSystem.MainModule.GetTypeDefinition(new FullTypeName(className))
+                   ?? throw new EditFailed($"There's no class {className} in {Path.GetFileName(assemblyPath)}.");
+        if (type.TypeParameterCount > 0) throw new EditFailed($"{simple} is a generic class: its methods can't be edited.");
+
+        var methods = changed.Select(c => Plan(decompiler, type, c.shown, c.edited)).ToList();
+
+        var references = References(assemblyPath, dir);
+        var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, allowUnsafe: true,
+                                                   optimizationLevel: OptimizationLevel.Release);
+        var compilation = CSharpCompilation.Create(name, null, references, options);
+        var source = Source(editedTree, type, methods, name);
+        SyntaxTree tree;
+        try
+        {
+            tree = Rewrite(compilation, source, type, methods);
+        }
+        catch (BaseUsed used)
+        {
+            var at = EditedLine(CSharpSyntaxTree.ParseText(source), editedTree, methods, used.Line, wrapperLines);
+            throw new EditFailed((at > 0 ? $"Line {at}: " : "") +
+                                 "base. (the parent class's own version) can't be used here: only in methods of classes, not structs or static methods.");
+        }
+        var final = compilation.AddSyntaxTrees(tree);
+        using var stream = new MemoryStream();
+        var result = final.Emit(stream);
+        if (!result.Success)
+        {
+            var first = result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error).OrderBy(d => d.Location.SourceSpan.Start).First();
+            throw new EditFailed(Describe(first, line => EditedLine(tree, editedTree, methods, line, wrapperLines)));
+        }
+        var bytes = stream.ToArray();
+        if (tree.GetRoot().ToFullString().Contains(BaseCalls.Marker + "<")) bytes = BaseCalls.Fix(bytes, dir);
+        File.WriteAllBytes(outDll, bytes);
+        return methods.Select(x => $"edit {MetadataTokens.GetToken(x.Method.MetadataToken):X8}\t{x.PatchName}\t{x.Label}").ToList();
+    }
+
+    // ILSpy writes a lone method at the top level; it's read inside a class (wrapperLines: the lines
+    // that adds before the method, for error line numbers).
+    private static SyntaxTree Parse(string text, out int wrapperLines)
+    {
+        wrapperLines = 0;
+        var tree = CSharpSyntaxTree.ParseText(text);
+        var root = tree.GetCompilationUnitRoot();
+        if (root.Members.All(m => m is BaseNamespaceDeclarationSyntax or BaseTypeDeclarationSyntax or DelegateDeclarationSyntax)) return tree;
+        var end = root.Usings.Count > 0 ? root.Usings.Last().FullSpan.End : 0;
+        wrapperLines = 1;
+        return CSharpSyntaxTree.ParseText(text[..end] + "class " + Wrapper + " {\n" + text[end..] + "\n}");
+    }
+
+    // The tree without using lines and with the code of every method and property emptied, laid out
+    // the same way (properties written `=> x` as `{ get {} }`).
+    private static string Skeleton(SyntaxTree tree)
+    {
+        var root = tree.GetCompilationUnitRoot();
+        root = root.WithUsings(default);
+        root = root.ReplaceNodes(root.DescendantNodes().Where(n => n is MethodDeclarationSyntax or AccessorDeclarationSyntax or PropertyDeclarationSyntax),
+            (_, n) => n switch
+            {
+                MethodDeclarationSyntax m => m.WithBody(SyntaxFactory.Block()).WithExpressionBody(null).WithSemicolonToken(default),
+                AccessorDeclarationSyntax a when a.Body != null || a.ExpressionBody != null =>
+                    a.WithBody(SyntaxFactory.Block()).WithExpressionBody(null).WithSemicolonToken(default),
+                PropertyDeclarationSyntax p when p.ExpressionBody != null =>
+                    p.WithExpressionBody(null).WithSemicolonToken(default).WithAccessorList(SyntaxFactory.AccessorList(
+                        SyntaxFactory.SingletonList(SyntaxFactory.AccessorDeclaration(SyntaxKind.GetAccessorDeclaration, SyntaxFactory.Block())))),
+                _ => n,
+            });
+        return root.NormalizeWhitespace().ToFullString();
+    }
+
+    private static string FirstDifference(string a, string b)
+    {
+        var x = a.Split('\n');
+        var y = b.Split('\n');
+        for (int i = 0; i < Math.Max(x.Length, y.Length); i++)
+        {
+            var l = i < x.Length ? x[i].Trim() : "";
+            var r = i < y.Length ? y[i].Trim() : "";
+            if (l != r) return $"It was: {Shorten(l)}  Now: {Shorten(r)}";
+        }
+        return "";
+    }
+
+    private static string Shorten(string s) => s.Length > 100 ? s[..100] + "…" : (s.Length == 0 ? "(nothing)" : s);
+
+    // A piece of code that can be edited: a method's, or a property's get or set ("method", "get", "set").
+    // Body is a block or `=> expression`.
+    private sealed record Code(string Name, string Part, SyntaxNode Member, SyntaxNode Body);
+
+    // A changed one: the game's method it is, and its replacement's name and signature.
+    private sealed record Planned(IMethod Method, Code Edited, string PatchName, string ReturnType, List<string> Parameters,
+                                  string Modifiers, string Label);
+
+    // The code of the shown class itself (not of its nested classes), in order.
+    private static List<Code> CodeOf(SyntaxTree tree, string simple)
+    {
+        var out_ = new List<Code>();
+        foreach (var t in tree.GetCompilationUnitRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
+                     .Where(t => t.Identifier.Text == simple || t.Identifier.Text == Wrapper))
+        {
+            foreach (var member in t.Members)
+            {
+                if (member is MethodDeclarationSyntax m && ((SyntaxNode?)m.Body ?? m.ExpressionBody) is { } body)
+                    out_.Add(new Code(m.Identifier.Text, "method", m, body));
+                if (member is not PropertyDeclarationSyntax p) continue;
+                if (p.ExpressionBody != null)
+                {
+                    out_.Add(new Code(p.Identifier.Text, "get", p, p.ExpressionBody));
+                    continue;
+                }
+                foreach (var a in p.AccessorList?.Accessors ?? default)
+                {
+                    var part = a.Keyword.Text;
+                    if ((part == "get" || part == "set") && ((SyntaxNode?)a.Body ?? a.ExpressionBody) is { } code)
+                        out_.Add(new Code(p.Identifier.Text, part, p, code));
+                }
+            }
+        }
+        return out_;
+    }
+
+    private static string Text(SyntaxNode body) => body.NormalizeWhitespace().ToFullString();
+
+    // The first class (other than `simple`) whose code differs between the two trees, or null.
+    private static string? Changed(SyntaxTree a, SyntaxTree b, string simple)
+    {
+        var x = a.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>().Where(t => t.Identifier.Text != simple).ToList();
+        var y = b.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>().Where(t => t.Identifier.Text != simple).ToList();
+        for (int i = 0; i < Math.Min(x.Count, y.Count); i++)
+        {
+            var codeX = CodeOf(x[i].SyntaxTree, x[i].Identifier.Text).Select(c => Text(c.Body));
+            var codeY = CodeOf(y[i].SyntaxTree, y[i].Identifier.Text).Select(c => Text(c.Body));
+            if (!codeX.SequenceEqual(codeY)) return y[i].Identifier.Text;
+        }
+        return null;
+    }
+
+    // The game's method a changed piece of code is, and how its replacement is declared.
+    private static Planned Plan(CSharpDecompiler decompiler, ITypeDefinition type, Code shown, Code edited)
+    {
+        IMethod m;
+        string returns, label;
+        var parameters = new List<string>();
+        var mods = "";
+        if (edited.Member is MethodDeclarationSyntax decl)
+        {
+            m = Find(decompiler, type, (MethodDeclarationSyntax)shown.Member);
+            returns = decl.ReturnType.ToString();
+            parameters.AddRange(decl.ParameterList.Parameters.Select(p => p.WithAttributeLists(default).ToString()));
+            mods = string.Join(" ", decl.Modifiers.Where(t => t.IsKind(SyntaxKind.UnsafeKeyword) || t.IsKind(SyntaxKind.AsyncKeyword))
+                                                  .Select(t => t.Text));
+            label = m.Name;
+        }
+        else
+        {
+            var property = (PropertyDeclarationSyntax)edited.Member;
+            var p = type.Properties.FirstOrDefault(x => x.Name == edited.Name && !x.IsIndexer)
+                    ?? throw new EditFailed($"Couldn't find the property {edited.Name} of {type.Name}.");
+            m = (edited.Part == "get" ? p.Getter : p.Setter) ?? throw new EditFailed($"{edited.Name} has no {edited.Part} in the game.");
+            returns = edited.Part == "get" ? property.Type.ToString() : "void";
+            if (edited.Part == "set") parameters.Add(property.Type + " value");
+            label = $"{edited.Name} ({edited.Part})";
+        }
+        if (m.TypeParameters.Count > 0) throw new EditFailed($"{label} is a generic method: it can't be edited.");
+        if (m.IsAbstract || !m.HasBody) throw new EditFailed($"{label} has no code of its own to change.");
+        return new Planned(m, edited, $"__Edited_{MetadataTokens.GetToken(m.MetadataToken):X8}", returns, parameters, mods, label);
+    }
+
+    // The game's method a shown method is (overloads told apart by their parameters, as ILSpy wrote them).
+    private static IMethod Find(CSharpDecompiler decompiler, ITypeDefinition type, MethodDeclarationSyntax shown)
+    {
+        var name = shown.Identifier.Text;
+        var count = shown.ParameterList.Parameters.Count;
+        var candidates = type.Methods.Where(m => m.Name == name && m.Parameters.Count == count && !m.IsAccessor).ToList();
+        if (candidates.Count == 1) return candidates[0];
+        var wanted = shown.ParameterList.NormalizeWhitespace().ToFullString();
+        foreach (var m in candidates)
+        {
+            var text = decompiler.DecompileAsString(m.MetadataToken);
+            var decl = CodeOf(Parse(text, out _), Wrapper).Select(c => c.Member).OfType<MethodDeclarationSyntax>().FirstOrDefault();
+            if (decl != null && decl.ParameterList.NormalizeWhitespace().ToFullString() == wanted) return m;
+        }
+        throw new EditFailed($"Couldn't tell which {name} of {type.Name} this is.");
+    }
+
+    // The game's assembly and what it uses (from its folder), made public in memory.
+    private static List<MetadataReference> References(string assemblyPath, string dir)
+    {
+        var refs = new List<MetadataReference>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var queue = new Queue<string>();
+        queue.Enqueue(Path.GetFullPath(assemblyPath));
+        foreach (var core in new[] { "mscorlib.dll", "netstandard.dll" })
+            if (File.Exists(Path.Combine(dir, core))) queue.Enqueue(Path.Combine(dir, core));
+        while (queue.Count > 0)
+        {
+            var file = queue.Dequeue();
+            if (!seen.Add(Path.GetFileName(file))) continue;
+            try
+            {
+                var (image, uses) = Publicize.Read(file, dir);
+                refs.Add(MetadataReference.CreateFromImage(image));
+                foreach (var u in uses)
+                {
+                    var next = Path.Combine(dir, u + ".dll");
+                    if (File.Exists(next)) queue.Enqueue(next);
+                }
+            }
+            catch (Exception)
+            {
+                // an assembly that can't be read: its types just aren't known
+            }
+        }
+        // No core library next to the game's assembly (MMOD's tests): this runtime's.
+        if (!seen.Contains("mscorlib.dll") && !seen.Contains("netstandard.dll"))
+        {
+            var runtime = Path.GetDirectoryName(typeof(object).Assembly.Location)!;
+            foreach (var f in new[] { "System.Private.CoreLib.dll", "System.Runtime.dll", "netstandard.dll" })
+                refs.Add(MetadataReference.CreateFromFile(Path.Combine(runtime, f)));
+        }
+        return refs;
+    }
+
+    // The replacement class, before names of the game's class are made explicit (Rewrite).
+    private static string Source(SyntaxTree edited, ITypeDefinition type, List<Planned> methods, string name)
+    {
+        var root = edited.GetCompilationUnitRoot();
+        var sb = new StringBuilder();
+        foreach (var u in root.Usings) sb.AppendLine(u.ToString());
+        // The class's nested types (and those of the classes around it and of its base classes), by
+        // their short names, as inside the class.
+        var aliases = new HashSet<string>();
+        for (var outer = type; outer != null; outer = outer.DeclaringTypeDefinition)
+        {
+            for (var t = outer; t != null && t.ParentModule == type.ParentModule;
+                 t = t.DirectBaseTypes.FirstOrDefault(x => x.Kind != DecompilerTypeKind.Interface)?.GetDefinition())
+            {
+                foreach (var n in t.NestedTypes.Where(n => n.TypeParameterCount == t.TypeParameterCount && !n.Name.Contains('<')))
+                {
+                    if (aliases.Add(n.Name)) sb.AppendLine($"using {n.Name} = global::{n.FullName.Replace('+', '.')};");
+                }
+            }
+        }
+        var ns = type.Namespace;
+        if (ns.Length > 0) sb.AppendLine($"namespace {ns} {{");
+        sb.AppendLine($"public static class {name} {{");
+        var orig = "global::" + type.FullName.Replace('+', '.');
+        foreach (var x in methods)
+        {
+            var ps = new List<string>();
+            if (!x.Method.IsStatic) ps.Add((type.Kind == DecompilerTypeKind.Struct ? "ref " : "") + orig + " __this");
+            ps.AddRange(x.Parameters);
+            sb.AppendLine($"public static {x.Modifiers} {x.ReturnType} {x.PatchName}({string.Join(", ", ps)})");
+            // the body keeps its lines, so errors can be found in the edited text again
+            sb.AppendLine(x.Edited.Body is ArrowExpressionClauseSyntax arrow
+                              ? "=> " + arrow.Expression.ToFullString() + ";"
+                              : x.Edited.Body.ToFullString());
+        }
+        // base.X() becomes __Base<TheBaseClass>(__this).X(), and BaseCalls makes that call the base
+        // class's own X (not the override) once compiled.
+        sb.AppendLine($"public static T {BaseCalls.Marker}<T>(object self) => (T)self;");
+        sb.AppendLine("}");
+        if (ns.Length > 0) sb.AppendLine("}");
+        return sb.ToString();
+    }
+
+    // In the class, `this` and its members' bare names mean the object's: here they become __this.X
+    // (or Class.X for static ones). Names that don't bind are looked up in the class, until none are left.
+    private static SyntaxTree Rewrite(CSharpCompilation compilation, string source, ITypeDefinition type, List<Planned> methods)
+    {
+        var orig = "global::" + type.FullName.Replace('+', '.');
+        var tree = CSharpSyntaxTree.ParseText(source);
+        for (int pass = 0; pass < 6; pass++)
+        {
+            var comp = compilation.AddSyntaxTrees(tree);
+            var model = comp.GetSemanticModel(tree);
+            var origSymbol = comp.GetTypeByMetadataName(type.ReflectionName);
+            if (origSymbol == null) return tree;
+            var edits = new Dictionary<SyntaxNode, SyntaxNode>();
+            foreach (var method in tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
+            {
+                var planned = methods.FirstOrDefault(x => x.PatchName == method.Identifier.Text);
+                if (planned == null) continue;
+                var isStatic = planned.Method.IsStatic;
+                foreach (var node in ((SyntaxNode?)method.Body ?? method.ExpressionBody)!.DescendantNodes())
+                {
+                    if (node is ThisExpressionSyntax)
+                    {
+                        edits[node] = SyntaxFactory.IdentifierName("__this").WithTriviaFrom(node);
+                        continue;
+                    }
+                    if (node is BaseExpressionSyntax)
+                    {
+                        if (isStatic || type.Kind == DecompilerTypeKind.Struct || origSymbol.BaseType == null) throw new BaseUsed(Line(node));
+                        var parent = origSymbol.BaseType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+                        edits[node] = SyntaxFactory.ParseExpression($"{BaseCalls.Marker}<{parent}>(__this)").WithTriviaFrom(node);
+                        continue;
+                    }
+                    if (node is not SimpleNameSyntax name) continue;
+                    if (node.Parent is MemberAccessExpressionSyntax ma && ma.Name == node) continue;
+                    if (node.Parent is QualifiedNameSyntax or MemberBindingExpressionSyntax or NameColonSyntax or NameEqualsSyntax) continue;
+                    if (node.Parent is AssignmentExpressionSyntax asg && asg.Left == node && asg.Parent is InitializerExpressionSyntax) continue;
+                    if (SyntaxFacts.IsInTypeOnlyContext(name)) continue;
+                    var info = model.GetSymbolInfo(name);
+                    var bound = info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
+                    if (bound is ILocalSymbol or IParameterSymbol or IRangeVariableSymbol or ILabelSymbol) continue;
+                    // In the class its own member comes before a type of the same name.
+                    if (bound != null && bound is not ITypeSymbol && bound is not INamespaceSymbol) continue;
+                    var member = Lookup(origSymbol, name.Identifier.Text);
+                    if (member == null || (!member.IsStatic && isStatic)) continue;
+                    edits[node] = SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
+                        SyntaxFactory.ParseExpression(member.IsStatic ? orig : "__this"), name.WithoutTrivia()).WithTriviaFrom(node);
+                }
+            }
+            if (edits.Count == 0)
+            {
+                // A static method reached through __this (it shares its name with an instance one): through the class.
+                foreach (var d in comp.GetDiagnostics().Where(d => d.Id == "CS0176"))
+                {
+                    var at = tree.GetRoot().FindNode(d.Location.SourceSpan);
+                    var access = at.AncestorsAndSelf().OfType<MemberAccessExpressionSyntax>()
+                                   .FirstOrDefault(m => m.Expression is IdentifierNameSyntax { Identifier.Text: "__this" });
+                    if (access != null) edits[access.Expression] = SyntaxFactory.ParseExpression(orig).WithTriviaFrom(access.Expression);
+                }
+                if (edits.Count == 0) return tree;
+            }
+            tree = CSharpSyntaxTree.ParseText(tree.GetRoot().ReplaceNodes(edits.Keys, (o, _) => edits[o]).ToFullString());
+        }
+        return tree;
+    }
+
+    private static int Line(SyntaxNode node) => node.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+
+    private static ISymbol? Lookup(INamedTypeSymbol type, string name)
+    {
+        for (var t = type; t != null; t = t.BaseType)
+        {
+            var m = t.GetMembers(name).FirstOrDefault(x => x is not ITypeSymbol);
+            if (m != null) return m;
+        }
+        return null;
+    }
+
+    // A line of the replacement's source as a line of the edited text (bodies keep their lines).
+    private static int EditedLine(SyntaxTree tree, SyntaxTree edited, List<Planned> methods, int line, int wrapperLines)
+    {
+        foreach (var decl in tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>())
+        {
+            var body = (SyntaxNode?)decl.Body ?? decl.ExpressionBody!;
+            var span = body.GetLocation().GetLineSpan();
+            if (line < span.StartLinePosition.Line + 1 || line > span.EndLinePosition.Line + 1) continue;
+            var original = methods.FirstOrDefault(x => x.PatchName == decl.Identifier.Text)?.Edited.Body;
+            if (original == null) continue;
+            var start = original.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
+            return start + (line - (span.StartLinePosition.Line + 1)) - wrapperLines;
+        }
+        return 0;
+    }
+
+    private static string Describe(Diagnostic d, Func<int, int> toEdited)
+    {
+        var line = toEdited(d.Location.GetLineSpan().StartLinePosition.Line + 1);
+        return (line > 0 ? $"Line {line}: " : "") + d.GetMessage().Replace("__this.", "").Replace("__this", "this");
+    }
+}

@@ -314,7 +314,14 @@ the source and how to contribute.
   `"mono:PlayerHealth:FixedUpdate"`, and the disassembly names C# methods. In Mono games, **C#
   source** (and "Show its C# source" on a method) shows the class's real C# code, decompiled from
   the game's assembly on disk by ILSpy's decompiler (`MMOD-CSharp.exe`, needs the .NET runtime 8 or
-  newer; built when the .NET SDK is installed). Agents: `csharp_source`; Lua: `mono.source`. Lua: `mono.find`,
+  newer; built when the .NET SDK is installed). Agents: `csharp_source`; Lua: `mono.source`.
+  **Editing it:** press **Edit** under the C# source, change the code inside methods or properties
+  (`base.` calls included), and **Apply to the game**: MMOD compiles the changed methods (Roslyn)
+  into a small assembly the game loads, and the game runs them instead of its own until you press
+  **Revoke**, detach, or the game closes. Nothing on disk changes. A mistake is shown with its line;
+  fields, names, parameters, new methods and constructors can't change, and generic methods can't be
+  edited. Where the game had already built a short method into another (inlining), that place
+  keeps the old code. Lua: `mono.find`,
   `mono.read`/`mono.write`, `mono.instances`, `mono.method`; agents: `mono_connect` (needs
   approval), `mono_find_classes`, `mono_describe`, `mono_find_objects`, `mono_method`, and mono
   paths in `read_value`/`write_value`/`add_to_address_list`. In IL2CPP games paths are shown as
@@ -678,5 +685,6 @@ games, follow each game's terms, and keep backups of your saves.
 
 MMOD is licensed under the [MIT License](LICENSE). Copyright (c) 2026 Wverit. It includes
 third-party software under their own licences (Qt under the LGPL v3, Ghidra's decompiler under
-Apache 2.0, zlib, Zydis, AsmJit/AsmTK, Lua and, for C# source, ILSpy's decompiler): see
+Apache 2.0, zlib, Zydis, AsmJit/AsmTK, Lua and, for C# source, ILSpy's decompiler, Roslyn and
+Mono.Cecil): see
 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).

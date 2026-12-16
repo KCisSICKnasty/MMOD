@@ -9,6 +9,9 @@
 //   class <image> <token> | find <namespace> <name> [<image>] | describe <class>
 //                        -> "ok" + a class (see describe() below)
 //   jit <method>         -> "ok <native code address>" (compiles the method if it hasn't run yet)
+//   method <image> <token> -> "ok <method>": a method by its metadata token (06xxxxxx)
+//   load <path>          -> "ok <image>": loads an assembly file into the game (MMOD's compiled C#
+//                           edits; Mono keeps it until the game closes)
 //   method-at <address>  -> "ok <method>\t<class>\t<namespace>\t<method name>\t<code start>\t<code size>"
 //   object-class <object>-> "ok" + the class of the object at that address
 //   call <method>\t<argument>...
@@ -93,6 +96,9 @@ struct Api {
     void (*method_get_param_names)(void*, const char**) = nullptr;
     void* (*method_get_class)(void*) = nullptr;
     void* (*compile_method)(void*) = nullptr;
+    // Editing C# (load, method).
+    void* (*domain_assembly_open)(void*, const char*) = nullptr;
+    void* (*get_method)(void*, U32, void*) = nullptr;
     void* (*jit_info_table_find)(void*, void*) = nullptr;
     void* (*jit_info_get_method)(void*) = nullptr;
     void* (*jit_info_get_code_start)(void*) = nullptr;
@@ -120,6 +126,7 @@ constexpr int kTableAssemblyRef = 0x23;
 constexpr int kAssemblyRefColumns = 9;  // its name: column 6
 constexpr U32 kTokenTypeRef = 0x01000000;
 constexpr int kTableTypeDef = 0x02;
+constexpr int kTableMethodDef = 0x06;
 constexpr int kTableNestedClass = 0x29;
 constexpr int kTypeDefColumns = 6;  // flags, name, namespace, extends, field list, method list
 constexpr U32 kTokenTypeDef = 0x02000000;
@@ -200,6 +207,8 @@ const char* load(std::string* error) {
             look(m, g_api.method_get_param_names, "mono_method_get_param_names");
             look(m, g_api.method_get_class, "mono_method_get_class");
             look(m, g_api.compile_method, "mono_compile_method");
+            look(m, g_api.domain_assembly_open, "mono_domain_assembly_open");
+            look(m, g_api.get_method, "mono_get_method");
             look(m, g_api.jit_info_table_find, "mono_jit_info_table_find");
             look(m, g_api.jit_info_get_method, "mono_jit_info_get_method");
             look(m, g_api.jit_info_get_code_start, "mono_jit_info_get_code_start");
@@ -749,6 +758,31 @@ std::string answerLocked(const std::string& request) {
         void* code = g_api.compile_method(method);
         if (!code) return "error Mono couldn't compile that method";
         return "ok " + hex(code);
+    }
+    if (command == "method") {
+        if (args.size() != 2 || !parse(args[0], &a) || !knownImage(a)) return "error unknown assembly image";
+        if (!parse(args[1], &b) || (b >> 24) != 0x06) return "error that isn't a method token";
+        if (!g_api.get_method) return "error not available in this Mono";
+        const void* table = g_api.image_get_table_info(reinterpret_cast<void*>(a), kTableMethodDef);
+        const U32 row = static_cast<U32>(b & 0xFFFFFF);
+        if (!table || row < 1 || row > static_cast<U32>(g_api.table_info_get_rows(table))) return "error no such method";
+        void* method = g_api.get_method(reinterpret_cast<void*>(a), static_cast<U32>(b), nullptr);
+        if (!method) return "error Mono couldn't load that method";
+        g_methods.insert(reinterpret_cast<std::uintptr_t>(method));
+        return "ok " + hex(method);
+    }
+    if (command == "load") {
+        // The path can have spaces: everything after "load ".
+        if (space == std::string::npos || !g_api.domain_assembly_open) return "error load needs a file";
+        const std::string path = request.substr(space + 1);
+        const auto dot = path.find_last_of('.');
+        if (dot == std::string::npos || _stricmp(path.c_str() + dot, ".dll") != 0) return "error only .dll files are loaded";
+        void* assembly = g_api.domain_assembly_open(g_api.get_root_domain(), path.c_str());
+        if (!assembly) return "error Mono couldn't load " + path;
+        void* image = g_api.assembly_get_image(assembly);
+        if (!image) return "error Mono couldn't load " + path;
+        g_images.insert(reinterpret_cast<std::uintptr_t>(image));
+        return "ok " + hex(image);
     }
     if (command == "method-at") {
         if (args.size() != 1 || !parse(args[0], &a)) return "error method-at needs an address";

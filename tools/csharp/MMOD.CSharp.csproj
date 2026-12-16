@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- MMOD-CSharp.exe: turns a Unity (Mono) game's C# code back into C#, with ILSpy's decompiler
-       (ICSharpCode.Decompiler, MIT). MMOD runs it; see Program.cs. Uses the installed .NET runtime
+       (ICSharpCode.Decompiler, MIT), and compiles edited methods (Edit.cs). MMOD runs it; see Program.cs. Uses the installed .NET runtime
        (8 or newer), so it stays small. -->
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -16,5 +16,9 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="ICSharpCode.Decompiler" Version="11.2.0.10050" />
+    <!-- Editing C#: Roslyn compiles the edited methods (MIT); Cecil makes the game's assemblies
+         public for that (MIT). -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+    <PackageReference Include="Mono.Cecil" Version="0.11.6" />
   </ItemGroup>
 </Project>

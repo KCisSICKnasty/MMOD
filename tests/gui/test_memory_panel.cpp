@@ -48,6 +48,8 @@
 #include "dissect_panel.hpp"
 #include "scripts_panel.hpp"
 #include "cheat_library.hpp"
+#include "csharp_edit.hpp"
+#include "mono_link.hpp"
 #include "hex_view.hpp"
 #include "game_clock.hpp"
 #include "decompile_panel.hpp"
@@ -991,6 +993,68 @@ void MemoryPanelTest::unityPanel() {
     QTRY_VERIFY2(decompiled->code().contains(QStringLiteral("public void TakeDamage(float amount)")), qPrintable(decompiled->code()));
     QCOMPARE(tabs->currentWidget(), static_cast<QWidget*>(decompiled));
 
+    // Edited C#: a mistake names its line, a changed field is refused, and a changed method runs in
+    // the game (the fake Mono's stand-in for the compiled edit of TakeDamage sets health to 777)
+    // until it's revoked.
+    {
+        auto* view = decompiled->findChild<QPlainTextEdit*>(QStringLiteral("decompileView"));
+        auto* edit = decompiled->findChild<QPushButton*>(QStringLiteral("csharpEditButton"));
+        auto* apply = decompiled->findChild<QPushButton*>(QStringLiteral("csharpApplyButton"));
+        auto* revoke = decompiled->findChild<QPushButton*>(QStringLiteral("csharpRevokeButton"));
+        auto* status = decompiled->findChild<QLabel*>(QStringLiteral("csharpEditStatus"));
+        QVERIFY(view && edit && apply && revoke && status);
+        QVERIFY(edit->isVisible() && view->isReadOnly() && !apply->isEnabled() && !revoke->isEnabled());
+        const QString shown = view->toPlainText();
+        edit->click();
+        QVERIFY(!view->isReadOnly());
+        QString changed = shown;
+        view->setPlainText(changed.replace(QStringLiteral("health -= amount;"), QStringLiteral("health -= nonsense;")));
+        QVERIFY(apply->isEnabled());
+        apply->click();
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("nonsense")), 60000);
+        QVERIFY2(status->text().startsWith(QStringLiteral("Line ")), qPrintable(status->text()));
+        QVERIFY(!revoke->isEnabled());
+        changed = shown;
+        view->setPlainText(changed.replace(QStringLiteral("public int gold = 250;"), QStringLiteral("public int gold = 9;")));
+        apply->click();
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("Only the code inside methods")), 60000);
+        changed = shown;
+        view->setPlainText(changed.replace(QStringLiteral("health -= amount;"), QStringLiteral("health -= amount * 2f;")));
+        apply->click();
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith(QStringLiteral("Applied")), 60000);
+        QVERIFY(status->text().contains(QStringLiteral("TakeDamage")));
+        QVERIFY(revoke->isEnabled());
+
+        auto client = mmod::app::MonoLink::instance().client(static_cast<std::uint32_t>(game.processId()));
+        QVERIFY(client);
+        const auto stats = client->find("Game.PlayerStats");
+        QVERIFY(stats);
+        std::uint32_t healthAt = 0;
+        for (const auto& f : stats->fields) {
+            if (f.name == "health") healthAt = f.offset;
+        }
+        QVERIFY(healthAt != 0);
+        const std::string on = "object:" + QString::number(player, 16).toStdString();
+        auto health = [&] {
+            float h = 0;
+            process.read(player + healthAt, &h, sizeof h);
+            return h;
+        };
+        std::string why;
+        QVERIFY2(client->call_on(process, on, "Game.PlayerStats:TakeDamage", {"5"}, &why), why.c_str());
+        QCOMPARE(health(), 777.0f);
+        revoke->click();
+        QVERIFY(status->text().startsWith(QStringLiteral("Revoked")));
+        QVERIFY(!revoke->isEnabled());
+        QVERIFY2(client->call_on(process, on, "Game.PlayerStats:TakeDamage", {"5"}, &why), why.c_str());
+        QCOMPARE(health(), 772.0f);
+        // Edited again, then detached: the game's own code comes back.
+        view->setPlainText(changed);
+        apply->click();
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith(QStringLiteral("Applied")), 60000);
+        QCOMPARE(mmod::app::CSharpEdits::instance().edits(static_cast<std::uint32_t>(game.processId())).size(), 1);
+    }
+
     // Objects of a class.
     QVERIFY(panel->showClass(QStringLiteral("Game.PlayerStats")));
     QCOMPARE(panel->findObjects(), 2);
@@ -998,6 +1062,9 @@ void MemoryPanelTest::unityPanel() {
     // Detach: the helper leaves. Restart the game, attach and connect: the entry is found again.
     window.findChild<QAction*>(QStringLiteral("detachAction"))->trigger();
     QVERIFY(!mmod::helper_loaded(process));
+    QVERIFY(mmod::app::CSharpEdits::instance().edits(static_cast<std::uint32_t>(game.processId())).isEmpty());
+    QVERIFY(window.findChild<QPlainTextEdit*>(QStringLiteral("logView"))->toPlainText().contains(
+        QStringLiteral("Put back the game's own code of 1 edited C# method(s).")));
     QTest::qWait(700);  // the Unity tab's refresh timer must not touch the closed game
     game.kill();
     game.waitForFinished(5000);

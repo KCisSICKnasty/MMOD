@@ -231,6 +231,10 @@ public:
 
     // The address of a method's compiled code (Mono compiles it first if it hasn't run yet).
     std::optional<Address> compile(Address method, std::string* error = nullptr);
+    // Mono, for editing C#: a method of an assembly image by its metadata token (06xxxxxx), and an
+    // assembly file loaded into the game (its image; Mono keeps it until the game closes).
+    std::optional<Address> method_by_token(Address image, std::uint32_t token, std::string* error = nullptr);
+    std::optional<Address> load_assembly(const std::string& path, std::string* error = nullptr);
 
     // Runs a static C# method in the game, on its main thread (Mono and IL2CPP). `method` is
     // "Namespace.Class:Method", or with its parameters as MMOD shows them to pick one of several

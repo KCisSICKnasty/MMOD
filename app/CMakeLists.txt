@@ -26,6 +26,8 @@ qt_add_library(mmod_app STATIC
     assistant_panel.hpp
     csharp_source.cpp
     csharp_source.hpp
+    csharp_edit.cpp
+    csharp_edit.hpp
     dump_dialog.cpp
     dump_dialog.hpp
     game_dump.cpp

@@ -14,7 +14,9 @@ add_custom_command(
     OUTPUT ${_out}/MMOD-CSharp.exe
     COMMAND ${MMOD_DOTNET} publish ${CMAKE_CURRENT_SOURCE_DIR}/MMOD.CSharp.csproj -c Release -o ${_out} --nologo -v q
             -p:BaseIntermediateOutputPath=${_obj}/csharp/obj/ -p:OutputPath=${_obj}/csharp/bin/
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Program.cs ${CMAKE_CURRENT_SOURCE_DIR}/MMOD.CSharp.csproj
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/Program.cs ${CMAKE_CURRENT_SOURCE_DIR}/Edit.cs ${CMAKE_CURRENT_SOURCE_DIR}/Publicize.cs
+            ${CMAKE_CURRENT_SOURCE_DIR}/BaseCalls.cs
+            ${CMAKE_CURRENT_SOURCE_DIR}/MMOD.CSharp.csproj
     COMMENT "Building MMOD-CSharp (.NET)"
     VERBATIM
 )

@@ -9,8 +9,7 @@
 
 namespace mmod::app {
 
-std::optional<QString> csharpSource(const QString& assemblyFile, const QString& className, const QString& method,
-                                    QString* error) {
+std::optional<QString> runCSharpTool(const QStringList& args, const QString& what, QString* error) {
     auto fail = [&](const QString& why) -> std::optional<QString> {
         if (error) *error = why;
         return std::nullopt;
@@ -20,9 +19,6 @@ std::optional<QString> csharpSource(const QString& assemblyFile, const QString& 
         return fail(QStringLiteral("C# source isn't part of this build of MMOD (csharp\\MMOD-CSharp.exe is missing; it's "
                                    "built when the .NET SDK is installed)."));
     }
-    if (!QFileInfo::exists(assemblyFile)) return fail(QStringLiteral("The game's assembly file %1 isn't there.").arg(assemblyFile));
-    QStringList args{method.isEmpty() ? QStringLiteral("type") : QStringLiteral("method"), assemblyFile, className};
-    if (!method.isEmpty()) args << method;
     QProcess p;
     // Wait with an event loop, so the window (and frozen values) keep going meanwhile.
     QEventLoop loop;
@@ -37,7 +33,7 @@ std::optional<QString> csharpSource(const QString& assemblyFile, const QString& 
     if (p.state() != QProcess::NotRunning) {
         p.kill();
         p.waitForFinished(3000);
-        return fail(QStringLiteral("Decompiling %1 took too long.").arg(className));
+        return fail(QStringLiteral("%1 took too long.").arg(what));
     }
     if (p.error() == QProcess::FailedToStart) {
         return fail(QStringLiteral("MMOD-CSharp.exe couldn't be started: %1").arg(p.errorString()));
@@ -51,6 +47,17 @@ std::optional<QString> csharpSource(const QString& assemblyFile, const QString& 
                                    "https://dotnet.microsoft.com/download/dotnet"));
     }
     return fail(err.isEmpty() ? QStringLiteral("MMOD-CSharp.exe failed (exit code %1).").arg(p.exitCode()) : err);
+}
+
+std::optional<QString> csharpSource(const QString& assemblyFile, const QString& className, const QString& method,
+                                    QString* error) {
+    if (!QFileInfo::exists(assemblyFile)) {
+        if (error) *error = QStringLiteral("The game's assembly file %1 isn't there.").arg(assemblyFile);
+        return std::nullopt;
+    }
+    QStringList args{method.isEmpty() ? QStringLiteral("type") : QStringLiteral("method"), assemblyFile, className};
+    if (!method.isEmpty()) args << method;
+    return runCSharpTool(args, QStringLiteral("Decompiling %1").arg(className), error);
 }
 
 std::optional<QString> csharpSourceInGame(mmod::mono::Client& client, const QString& className, const QString& method,
