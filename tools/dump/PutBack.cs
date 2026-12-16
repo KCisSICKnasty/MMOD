@@ -22,7 +22,7 @@ internal static class PutBack
         if (!godot && manifest.Sources.Count == 0)
         {
             throw new NotSupportedException($"MMOD can't put files back into this game yet ({manifest.Engine}); it can into Godot 4 " +
-                                            "games, RPG Maker MV/MZ games and Unity games' text assets and textures.");
+                                            "games, RPG Maker MV/MZ and Ren'Py games and Unity games' text assets and textures.");
         }
         // mmod-dump.json is only a file: what it names has to stay in the game's and the dump's folders.
         bool InGame(string relative) => !Path.IsPathRooted(relative) && Program.IsInside(Path.Combine(game, relative), game);
@@ -75,6 +75,7 @@ internal static class PutBack
             return 0;
         }
         if (dryRun) return changed.Count;
+        if (manifest.Engine == "Ren'Py") return RenPy(manifest, changed, game, dump, log);
         if (!godot) return Unity(manifest, changed, game, dump, log);
         var pack = manifest.Pack!;
 
@@ -224,6 +225,149 @@ internal static class PutBack
             ++done;
         }
         log.Progress(done, done, "Putting files back");
+        return changed.Count;
+    }
+
+    // Ren'Py: each changed file goes in loose, in the game's game/ folder (Ren'Py reads loose files
+    // before its archives); a changed script (.rpy) also has its compiled .rpyc taken out of the
+    // archive it's in (Ren'Py would load both), and the .rpyc Ren'Py makes from it is noted so undo
+    // takes it out. Each time, the game gets this dump's changes only: what an earlier put back
+    // changed and this one doesn't goes back to the game's own.
+    private static int RenPy(DumpManifest manifest, List<DumpManifest.Item> changed, string game, string dump, Log log)
+    {
+        var gameDir = Path.Combine(game, "game");
+        var loose = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);  // game-relative path -> bytes
+        foreach (var item in changed)
+        {
+            var bytes = File.ReadAllBytes(Path.Combine(dump, item.File));
+            foreach (var entry in item.Entries)
+            {
+                string target;
+                if (item.Put == DumpManifest.Put.File)
+                {
+                    target = entry;
+                }
+                else if (item.Put == DumpManifest.Put.RenPy && entry.LastIndexOf('|') is var bar and > 0)
+                {
+                    target = "game/" + entry[(bar + 1)..];
+                }
+                else
+                {
+                    throw new InvalidDataException($"mmod-dump.json doesn't say where {item.File} goes; dump the game again.");
+                }
+                if (!Program.IsInside(Path.Combine(game, target), gameDir)) throw new InvalidDataException($"{item.File} would go outside the game's game folder.");
+                loose[target.Replace('\\', '/')] = bytes;
+            }
+        }
+        GameBackup.EnsureGameClosed(game);
+        var backup = GameBackup.For(game);
+        // The archives (and loose files) the dump came from have to be the game's own.
+        var current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (file, sha) in manifest.Sources)
+        {
+            var path = Path.Combine(game, file);
+            if (!File.Exists(path)) throw new FileNotFoundException($"The game's {file} isn't there any more.");
+            current[file] = DumpManifest.Sha256Of(path);
+            if (!string.Equals(backup.OriginalSha256(file, current[file]), sha, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    "This dump was made from a different version of the game's files (the game was updated since, or it was dumped with " +
+                    "MMOD's changes in it). Undo MMOD's changes to the game, dump it again, and make your changes in the new dump.");
+            }
+        }
+        // Scripts: their compiled .rpyc, in an archive (taken out of it) and loose (Ren'Py makes it).
+        var archives = manifest.Sources.Keys.Where(f => f.EndsWith(".rpa", StringComparison.OrdinalIgnoreCase)).ToList();
+        var originals = new Dictionary<string, RpaArchive>(StringComparer.OrdinalIgnoreCase);
+        foreach (var archive in archives)
+        {
+            var (copy, _) = backup.Original(archive, current[archive], log.Note);
+            originals[archive] = RpaArchive.Open(copy) ?? throw new InvalidDataException($"MMOD's copy of {archive} isn't an archive.");
+        }
+        var hide = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        var compiled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var target in loose.Keys)
+        {
+            string? rpyc = target.EndsWith(".rpy", StringComparison.OrdinalIgnoreCase) ? target + "c"
+                : target.EndsWith("_ren.py", StringComparison.OrdinalIgnoreCase) ? target[..^7] + ".rpyc" : null;
+            if (rpyc == null) continue;
+            compiled.Add(rpyc);
+            var inside = rpyc["game/".Length..];
+            foreach (var (archive, rpa) in originals)
+            {
+                if (!rpa.Entries.ContainsKey(inside)) continue;
+                if (!hide.TryGetValue(archive, out var set)) hide[archive] = set = new HashSet<string>(StringComparer.Ordinal);
+                set.Add(inside);
+            }
+        }
+        compiled.ExceptWith(loose.Keys);
+
+        // What an earlier put back changed that this one doesn't: back to the game's own.
+        var wanted = new HashSet<string>(loose.Keys.Concat(hide.Keys).Concat(compiled), StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in backup.Files.ToList())
+        {
+            if (wanted.Contains(entry.Path)) continue;
+            var path = Path.Combine(game, entry.Path);
+            if (File.Exists(path)) GameBackup.EnsureGameClosed(game, path);
+            backup.RestoreOne(entry.Path, log.Note);
+        }
+
+        var done = 0;
+        var total = loose.Count + hide.Count;
+        foreach (var (target, bytes) in loose)
+        {
+            log.Progress(done++, total, $"Putting files back: {target}");
+            var path = Path.Combine(game, target);
+            var entry = backup.Find(target);
+            if (File.Exists(path))
+            {
+                GameBackup.EnsureGameClosed(game, path);
+                var sha = DumpManifest.Sha256Of(path);
+                if (entry == null || !entry.Added) backup.Original(target, sha, log.Note);
+                else if (!entry.Known(sha)) throw new IOException($"{target} changed since MMOD put it in: take it out (or undo MMOD's changes) first.");
+            }
+            else
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                backup.AddNew(target);
+            }
+            File.WriteAllBytes(backup.TempFor(target), bytes);
+            backup.Replace(target, dump);
+        }
+        foreach (var (archive, names) in hide)
+        {
+            log.Progress(done++, total, $"Putting files back: {archive}");
+            GameBackup.EnsureGameClosed(game, Path.Combine(game, archive));
+            var (copy, _) = backup.Original(archive, current[archive], log.Note);
+            GameBackup.EnsureSpace(game, new FileInfo(copy).Length, $"the game's new {Path.GetFileName(archive)}");
+            var temp = backup.TempFor(archive);
+            try
+            {
+                originals[archive].WriteWithout(copy, temp, names);
+                backup.Replace(archive, dump);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+        }
+        foreach (var rpyc in compiled)
+        {
+            var path = Path.Combine(game, rpyc);
+            if (backup.Find(rpyc) is { } e)
+            {
+                if (!e.MadeByGame) backup.MarkMadeByGame(rpyc);
+            }
+            else if (File.Exists(path))
+            {
+                backup.Original(rpyc, DumpManifest.Sha256Of(path), log.Note);
+                backup.MarkMadeByGame(rpyc);
+            }
+            else
+            {
+                backup.AddNew(rpyc, madeByGame: true);
+            }
+        }
+        log.Progress(total, total, "Putting files back");
         return changed.Count;
     }
 

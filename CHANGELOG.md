@@ -15,6 +15,12 @@
   back in with Put edited files back into a game (encrypted again where the game's were), and Undo
   puts the game's own back. The save editor opens their saves (`.rpgsave`, `.rmmzsave`) as named
   values and packs them the same way again when saving.
+- **Ren'Py games.** Dump game files copies out what's loose in their `game` folder and in their
+  `.rpa` archives (scripts as `.rpy`). Edited files go back as loose files, which Ren'Py reads before
+  its archives; for a changed script, its compiled copy is taken out of the archive so the game
+  doesn't load both. Undo takes it all out again. Archives are read as plain data only: one that
+  asks to run code isn't read. Scripts a game keeps only compiled (`.rpyc`) can't be turned back
+  into text yet.
 
 ## 1.8.0 (2026-12-11)
 

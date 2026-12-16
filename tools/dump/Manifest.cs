@@ -24,6 +24,7 @@ internal sealed class DumpManifest
         public const string UnityTexture = "unity-texture";  // a PNG, made into the Unity texture again
         public const string File = "file";                   // a loose game file, as it is (RPG Maker)
         public const string RpgMaker = "rpgmaker";           // an RPG Maker image or sound, encrypted again with the key
+        public const string RenPy = "renpy";                 // a file from a Ren'Py archive: goes in loose, in game/
     }
 
     public sealed class Item

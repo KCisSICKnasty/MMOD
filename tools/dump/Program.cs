@@ -70,7 +70,7 @@ internal static class Program
             var found = Games.Detect(game);
             if (found == null)
             {
-                return Fail("MMOD doesn't recognise how this game was made (it knows Unity, Unreal Engine, Godot and RPG Maker MV/MZ games). " +
+                return Fail("MMOD doesn't recognise how this game was made (it knows Unity, Unreal Engine, Godot, RPG Maker MV/MZ and Ren'Py games). " +
                             "Pick the folder the game's .exe is in.");
             }
             log.Line($"engine {found.Description}");
@@ -221,6 +221,8 @@ internal static class Games
         // Unreal Engine: <Game>/Content/Paks with .pak or .utoc containers in it.
         if (UnrealGame.Find(folder) is { } unreal) return unreal;
         // RPG Maker MV/MZ: data/System.json and the engine's js/ (in www/ for MV).
-        return RpgMakerGame.Find(folder);
+        if (RpgMakerGame.Find(folder) is { } rpgMaker) return rpgMaker;
+        // Ren'Py: game/ (with .rpa archives or scripts) next to renpy/.
+        return RenPyGame.Find(folder);
     }
 }

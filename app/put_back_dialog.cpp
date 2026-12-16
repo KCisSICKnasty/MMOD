@@ -32,7 +32,8 @@ PutBackDialog::PutBackDialog(QWidget* parent) : QDialog(parent) {
     auto* intro = new QLabel(
         tr("Pick a folder you dumped a game's files into (Tools > Dump game files) and changed some of them in. The files "
            "you changed go back into the game: files as they were in the game, textures (save them as PNG) and scripts. "
-           "Godot 4 games, RPG Maker MV/MZ games (images and sounds encrypted again where the game's are), and Unity "
+           "Godot 4 games, RPG Maker MV/MZ games (images and sounds encrypted again where the game's are), Ren'Py games "
+           "(as loose files in its game folder, which Ren'Py reads first), and Unity "
            "games' text assets and textures (not yet those in asset bundles). Close the game first. The game's own files are backed up first (outside its folder), "
            "and Undo puts them back. For your own single-player modding only; games with anti-cheat are left alone."));
     intro->setWordWrap(true);

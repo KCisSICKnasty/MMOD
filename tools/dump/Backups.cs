@@ -29,6 +29,11 @@ internal sealed class GameBackup
         // Being put in place (saved first, so that if MMOD stops halfway the game's file is still known).
         [JsonPropertyName("pendingSha256")] public string? PendingSha256 { get; set; }
         [JsonPropertyName("dump")] public string? Dump { get; set; }  // the folder whose files went in last
+        // A file the game didn't have: MMOD put it in (undo deletes it).
+        [JsonPropertyName("added")] public bool Added { get; set; }
+        // A file the game itself makes from one MMOD put in (Ren'Py compiles an added .rpy into its
+        // .rpyc): whatever it holds, undo deletes it (or puts the game's own back).
+        [JsonPropertyName("madeByGame")] public bool MadeByGame { get; set; }
 
         // Whether `sha` is the game's own file or one MMOD wrote.
         public bool Known(string sha) => sha == OriginalSha256 || sha == WrittenSha256 || sha == PendingSha256;
@@ -135,6 +140,31 @@ internal sealed class GameBackup
         return (copy, current);
     }
 
+    // Notes `relative` (a path in the game's folder that the game doesn't have) as one MMOD adds, so
+    // undo deletes it. `madeByGame`: the game makes it, from a file MMOD adds.
+    public void AddNew(string relative, bool madeByGame = false)
+    {
+        var entry = Find(relative);
+        if (entry != null)
+        {
+            if (!entry.Added) throw new InvalidOperationException($"{relative} is one of the game's own files.");
+            entry.MadeByGame |= madeByGame;
+        }
+        else
+        {
+            index_.Files.Add(new Entry { Path = relative, Added = true, MadeByGame = madeByGame });
+        }
+        Save();
+    }
+
+    // Marks the game's own `relative` (backed up with Original first) as one the game will rewrite.
+    public void MarkMadeByGame(string relative)
+    {
+        var entry = Find(relative) ?? throw new InvalidOperationException($"{relative} wasn't backed up first.");
+        entry.MadeByGame = true;
+        Save();
+    }
+
     // Where to write a new version of `relative`: next to it, on the same drive, so it can be moved
     // into place.
     public string TempFor(string relative) => System.IO.Path.Combine(Game, relative) + ".mmod-new";
@@ -172,41 +202,7 @@ internal sealed class GameBackup
         var restored = 0;
         foreach (var entry in index_.Files.ToList())
         {
-            var path = System.IO.Path.Combine(Game, entry.Path);
-            if (!File.Exists(path))
-            {
-                note($"{entry.Path} isn't in the game's folder any more; left as it is.");
-                continue;
-            }
-            var current = DumpManifest.Sha256Of(path);
-            if (current != entry.OriginalSha256)
-            {
-                if (!entry.Known(current))
-                {
-                    note($"{entry.Path} changed since MMOD wrote it (the game was probably updated), so the old copy wasn't put back.");
-                    continue;
-                }
-                var copy = CopyOf(entry.Path);
-                if (!File.Exists(copy) || DumpManifest.Sha256Of(copy) != entry.OriginalSha256)
-                {
-                    note($"MMOD's copy of {entry.Path} is missing or damaged; have the game's files checked (verified) by its launcher instead.");
-                    continue;
-                }
-                var temp = path + ".mmod-new";
-                File.Copy(copy, temp, true);
-                if (DumpManifest.Sha256Of(temp) != entry.OriginalSha256)
-                {
-                    File.Delete(temp);
-                    note($"Putting back {entry.Path} didn't work (the copy didn't come out the same); try again.");
-                    continue;
-                }
-                File.Move(temp, path, true);
-                ++restored;
-            }
-            // The game's own file is in place: the copy isn't needed any more.
-            index_.Files.Remove(entry);
-            Save();
-            try { File.Delete(CopyOf(entry.Path)); } catch (IOException) { }
+            if (RestoreOne(entry, note)) ++restored;
         }
         if (index_.Files.Count == 0)
         {
@@ -214,6 +210,82 @@ internal sealed class GameBackup
             try { Directory.Delete(Folder, true); } catch (IOException) { }
         }
         return restored;
+    }
+
+    // Puts back the game's own `relative` (or takes out a file MMOD added). Whether it changed anything.
+    public bool RestoreOne(string relative, Action<string> note)
+    {
+        var entry = Find(relative);
+        return entry != null && RestoreOne(entry, note);
+    }
+
+    private bool RestoreOne(Entry entry, Action<string> note)
+    {
+        {
+            var path = System.IO.Path.Combine(Game, entry.Path);
+            if (entry.Added)
+            {
+                var gone = false;
+                if (File.Exists(path))
+                {
+                    if (!entry.MadeByGame && !entry.Known(DumpManifest.Sha256Of(path)))
+                    {
+                        note($"{entry.Path} changed since MMOD put it in, so it was left there.");
+                        return false;
+                    }
+                    File.Delete(path);
+                    gone = true;
+                    // Folders left empty by it go too (not the game's own folder).
+                    for (var dir = System.IO.Path.GetDirectoryName(path);
+                         dir != null && Program.IsInside(dir, Game) && !string.Equals(System.IO.Path.TrimEndingDirectorySeparator(dir),
+                             System.IO.Path.TrimEndingDirectorySeparator(Game), StringComparison.OrdinalIgnoreCase) &&
+                         !Directory.EnumerateFileSystemEntries(dir).Any();
+                         dir = System.IO.Path.GetDirectoryName(dir))
+                    {
+                        Directory.Delete(dir);
+                    }
+                }
+                index_.Files.Remove(entry);
+                Save();
+                return gone;
+            }
+            if (!File.Exists(path))
+            {
+                note($"{entry.Path} isn't in the game's folder any more; left as it is.");
+                return false;
+            }
+            var current = DumpManifest.Sha256Of(path);
+            var restored = false;
+            if (current != entry.OriginalSha256)
+            {
+                if (!entry.Known(current) && !entry.MadeByGame)
+                {
+                    note($"{entry.Path} changed since MMOD wrote it (the game was probably updated), so the old copy wasn't put back.");
+                    return false;
+                }
+                var copy = CopyOf(entry.Path);
+                if (!File.Exists(copy) || DumpManifest.Sha256Of(copy) != entry.OriginalSha256)
+                {
+                    note($"MMOD's copy of {entry.Path} is missing or damaged; have the game's files checked (verified) by its launcher instead.");
+                    return false;
+                }
+                var temp = path + ".mmod-new";
+                File.Copy(copy, temp, true);
+                if (DumpManifest.Sha256Of(temp) != entry.OriginalSha256)
+                {
+                    File.Delete(temp);
+                    note($"Putting back {entry.Path} didn't work (the copy didn't come out the same); try again.");
+                    return false;
+                }
+                File.Move(temp, path, true);
+                restored = true;
+            }
+            // The game's own file is in place: the copy isn't needed any more.
+            index_.Files.Remove(entry);
+            Save();
+            try { File.Delete(CopyOf(entry.Path)); } catch (IOException) { }
+            return restored;
+        }
     }
 
     // ---- Safety checks ------------------------------------------------------------------------

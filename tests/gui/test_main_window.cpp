@@ -109,6 +109,7 @@ private slots:
     void saveEditorValues();
     void rpgMakerSaves();
     void rpgMakerFiles();
+    void renPyFiles();
     void playerPrefs();
     void shareEntries();
     void teleportWindow();
@@ -2404,6 +2405,86 @@ void MainWindowTest::rpgMakerFiles() {
     QVERIFY2(restored.ok, qPrintable(restored.text()));
     QVERIFY(read(game + "/www/data/Actors.json").contains("Hero"));
     QCOMPARE(read(game + "/www/img/pictures/sign.rpgmvp"), gameImage);
+    qunsetenv("MMOD_GAME_BACKUP_DIR");
+}
+
+// Dump game files and put them back for a Ren'Py game (made here, its archive written as Ren'Py's own
+// archiver writes one, by Python 3's pickle in protocol 5 and in protocol 2): files come out of the
+// archive; an edited script goes in loose with its compiled copy taken out of the archive; undo
+// takes out what MMOD added (and the .rpyc the game made) and puts the archive back. An archive
+// whose index asks to run code isn't read.
+void MainWindowTest::renPyFiles() {
+    QTemporaryDir dir;
+    QTemporaryDir backups;
+    qputenv("MMOD_GAME_BACKUP_DIR", backups.path().toUtf8());
+    auto write = [](const QString& path, const QByteArray& bytes) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly | QIODevice::Truncate) && f.write(bytes) == bytes.size();
+    };
+    auto read = [](const QString& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    const QByteArray protocol5 = QByteArray::fromHex(
+        "5250412d332e3020303030303030303030303030303038622034323432343234320a4d61646520776974682052656e275079"
+        "2e6c6162656c2073746172743a0a202020202248656c6c6f2e220a2020202072657475726e0a4d6164652077697468205265"
+        "6e2750792e636f6d70696c65644d61646520776974682052656e2750792e89504e472066616b65789c6b609d9ac20001b553"
+        "347ab88a938b320b4af48a0a2aa7c44ef12a747272f24a777272726698d23e25b1871b219d0c92d706c97b393939653083a4"
+        "79337313d3538bf593d2f50af2d2410a0e801478c31494ea0100f7ed2609");
+    const QByteArray protocol2 = QByteArray::fromHex(
+        "5250412d332e3020303030303030303030303030303038622034323432343234320a4d61646520776974682052656e275079"
+        "2e6c6162656c2073746172743a0a202020202248656c6c6f2e220a2020202072657475726e0a4d6164652077697468205265"
+        "6e2750792e636f6d70696c65644d61646520776974682052656e2750792e89504e472066616b65789c6b60aa2d64d088e062"
+        "6060284e2eca2c28d12b2aa82c648c2d64f22a747272f24a7772724a8e8f4f2acdcc29c9cc8b8fe74aaa2c492de62a64d60c"
+        "2a64692f644d8ce046d19a5cc8165bc8eea50dd2ebe5e4e494c1d25ec89118c1cbc0c090999b989e5aac9f94ae5790975ec8"
+        "195bc8e57500a4cc1baa8c3bb1540f0014142aee");
+    const QByteArray runsCode = QByteArray::fromHex(
+        "5250412d332e3020303030303030303030303030303038622034323432343234320a4d61646520776974682052656e275079"
+        "2e6c6162656c2073746172743a0a202020202248656c6c6f2e220a2020202072657475726e0a4d6164652077697468205265"
+        "6e2750792e636f6d70696c65644d61646520776974682052656e2750792e89504e472066616b65789c6b604ace2fe62aae2c"
+        "2e49cde58a60616060484dcec86f0dd2030065460781");
+    for (const QByteArray& archive : {protocol5, protocol2}) {
+        const QString game = dir.filePath(archive == protocol5 ? QStringLiteral("Game5") : QStringLiteral("Game2"));
+        QVERIFY(QDir().mkpath(game + "/renpy"));
+        QVERIFY(write(game + "/game/archive.rpa", archive));
+        QVERIFY(write(game + "/game/options.rpy", "define config.name = \"Test\"\n"));
+        mmod::app::DumpRequest request;
+        request.game = game;
+        request.output = game + QStringLiteral(" dump");
+        request.kinds = mmod::app::dumpKinds();
+        const auto dumped = mmod::app::dumpGame(request);
+        QVERIFY2(dumped.ok, qPrintable(dumped.text()));
+        QCOMPARE(dumped.engine, QStringLiteral("Ren'Py"));
+        QVERIFY(read(request.output + "/Scripts/script.rpy").contains("Hello."));
+        QCOMPARE(read(request.output + "/Textures/images/bg.png"), QByteArray("\x89PNG fake"));
+        QVERIFY(QFileInfo::exists(request.output + "/Scripts/options.rpy"));
+        QVERIFY(write(request.output + "/Scripts/script.rpy", "label start:\n    \"Changed.\"\n    return\n"));
+
+        const auto put = mmod::app::putBackGameFiles(request.output, {}, false);
+        QVERIFY2(put.ok, qPrintable(put.text()));
+        QCOMPARE(put.count, 1);
+        QVERIFY(read(game + "/game/script.rpy").contains("Changed."));
+        QVERIFY(read(game + "/game/archive.rpa") != archive);
+        // The game compiles the loose script (as Ren'Py does when it starts).
+        QVERIFY(write(game + "/game/script.rpyc", "compiled by the game"));
+        const auto again = mmod::app::dumpGame({game, game + QStringLiteral(" dump 2"), mmod::app::dumpKinds(), false});
+        QVERIFY2(again.ok, qPrintable(again.text()));
+        QVERIFY(read(game + QStringLiteral(" dump 2/Files/script.rpyc")) == "compiled by the game");  // the archive's is out
+
+        const auto restored = mmod::app::restoreGameFiles(game);
+        QVERIFY2(restored.ok, qPrintable(restored.text()));
+        QCOMPARE(read(game + "/game/archive.rpa"), archive);
+        QVERIFY(!QFileInfo::exists(game + "/game/script.rpy"));
+        QVERIFY(!QFileInfo::exists(game + "/game/script.rpyc"));
+    }
+    const QString game = dir.filePath(QStringLiteral("Evil"));
+    QVERIFY(QDir().mkpath(game + "/renpy"));
+    QVERIFY(write(game + "/game/archive.rpa", runsCode));
+    QVERIFY(write(game + "/game/options.rpy", "# options\n"));
+    const auto dumped = mmod::app::dumpGame({game, game + QStringLiteral(" dump"), mmod::app::dumpKinds(), false});
+    QVERIFY2(dumped.ok, qPrintable(dumped.text()));
+    QVERIFY2(dumped.notes.join(' ').contains(QStringLiteral("os.system")), qPrintable(dumped.text()));
     qunsetenv("MMOD_GAME_BACKUP_DIR");
 }
 
