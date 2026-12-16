@@ -9,8 +9,13 @@
 // taking the object as its first parameter (__this), so it reads the game's own fields. Mono doesn't
 // check private access, so the references are made public in memory before compiling.
 //
+// A field's value (its initializer: `float speed = 5f;`) may change too, for fields of numbers and
+// bools; constants can't (the game's code has their value written into it).
+//
 // Standard output, one line per changed method:
 //   edit <method token, hex>\t<replacement method>\t<method name, or "Property (get)" / "(set)">\t<method name in the file>
+// one line per changed field value (no assembly is written when only values changed):
+//   value\t<field name>\t<static or instance>\t<the new value: a number, true or false>
 // and one line per piece of code shown that didn't change:
 //   same\t<its name, as above>
 // On a problem the exit code is 2 and the reason goes to standard error (lines of the edited text
@@ -84,12 +89,13 @@ internal static class Edit
             if (shownCtors[i].NormalizeWhitespace().ToFullString() != editedCtors[i].NormalizeWhitespace().ToFullString())
                 throw new EditFailed($"Line {Line(editedCtors[i]) - wrapperLines}: constructors (where {editedCtors[i].Identifier.Text} objects are made) can't be edited, only methods and properties.");
         }
-        // Only method bodies may change: the rest (fields, names, parameters) must stay as shown.
+        // Only method bodies and fields' values may change: the rest (names, types, parameters) must stay as shown.
         var a = Skeleton(shownTree);
         var b = Skeleton(editedTree);
-        if (a != b) throw new EditFailed("Only the code inside methods and properties can be changed, not fields, names, parameters or new methods. " +
-                                         FirstDifference(a, b));
+        if (a != b) throw new EditFailed("Only the code inside methods and properties, and the values of fields, can be changed, not names, " +
+                                         "types, parameters or new methods. " + FirstDifference(a, b));
         var simple = className[(className.LastIndexOfAny(['.', '+']) + 1)..];
+        var values = Values(shownTree, editedTree, simple, wrapperLines);
         var shownCode = CodeOf(shownTree, simple);
         var editedCode = CodeOf(editedTree, simple);
         var changed = new List<(Code shown, Code edited)>();
@@ -97,6 +103,7 @@ internal static class Edit
         {
             if (Text(shownCode[i].Body) != Text(editedCode[i].Body)) changed.Add((shownCode[i], editedCode[i]));
         }
+        if (changed.Count == 0 && values.Count > 0) return values;
         if (changed.Count == 0)
         {
             // Changed code of a class inside it: that class is edited from its own C# source.
@@ -145,6 +152,7 @@ internal static class Edit
         if (tree.GetRoot().ToFullString().Contains(BaseCalls.Marker + "<")) bytes = BaseCalls.Fix(bytes, dir);
         File.WriteAllBytes(outDll, bytes);
         var lines = methods.Select(x => $"edit {MetadataTokens.GetToken(x.Method.MetadataToken):X8}\t{x.PatchName}\t{x.Label}\t{x.Method.Name}").ToList();
+        lines.AddRange(values);
         // What was shown and stays as it was (so an earlier edit of it can be taken back).
         for (int i = 0; i < shownCode.Count && i < editedCode.Count; i++)
         {
@@ -166,15 +174,17 @@ internal static class Edit
         return CSharpSyntaxTree.ParseText(text[..end] + "class " + Wrapper + " {\n" + text[end..] + "\n}");
     }
 
-    // The tree without using lines and with the code of every method and property emptied, laid out
-    // the same way (properties written `=> x` as `{ get {} }`).
+    // The tree without using lines, with the code of every method and property emptied and fields'
+    // values left out, laid out the same way (properties written `=> x` as `{ get {} }`).
     private static string Skeleton(SyntaxTree tree)
     {
         var root = tree.GetCompilationUnitRoot();
         root = root.WithUsings(default);
-        root = root.ReplaceNodes(root.DescendantNodes().Where(n => n is MethodDeclarationSyntax or AccessorDeclarationSyntax or PropertyDeclarationSyntax),
+        root = root.ReplaceNodes(root.DescendantNodes().Where(n => n is MethodDeclarationSyntax or AccessorDeclarationSyntax or PropertyDeclarationSyntax ||
+                                                                   (n is VariableDeclaratorSyntax && n.Parent?.Parent is FieldDeclarationSyntax)),
             (_, n) => n switch
             {
+                VariableDeclaratorSyntax v => v.WithInitializer(null),
                 MethodDeclarationSyntax m => m.WithBody(SyntaxFactory.Block()).WithExpressionBody(null).WithSemicolonToken(default),
                 AccessorDeclarationSyntax a when a.Body != null || a.ExpressionBody != null =>
                     a.WithBody(SyntaxFactory.Block()).WithExpressionBody(null).WithSemicolonToken(default),
@@ -184,6 +194,79 @@ internal static class Edit
                 _ => n,
             });
         return root.NormalizeWhitespace().ToFullString();
+    }
+
+    // The fields of the shown class whose value changed: "value" lines (see the top). Refuses
+    // constants and anything but a number or true/false.
+    private static List<string> Values(SyntaxTree shown, SyntaxTree edited, string simple, int wrapperLines)
+    {
+        static List<(FieldDeclarationSyntax Field, VariableDeclaratorSyntax Variable)> Fields(SyntaxTree tree, string simple) =>
+            tree.GetCompilationUnitRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
+                .Where(t => t.Identifier.Text == simple || t.Identifier.Text == Wrapper)
+                .SelectMany(t => t.Members.OfType<FieldDeclarationSyntax>())
+                .SelectMany(f => f.Declaration.Variables.Select(v => (f, v)))
+                .ToList();
+        var before = Fields(shown, simple);
+        var after = Fields(edited, simple);
+        var lines = new List<string>();
+        for (int i = 0; i < before.Count && i < after.Count; i++)
+        {
+            var (field, variable) = after[i];
+            var was = before[i].Variable.Initializer?.Value.NormalizeWhitespace().ToFullString();
+            var now = variable.Initializer?.Value.NormalizeWhitespace().ToFullString();
+            if (was == now) continue;
+            var name = variable.Identifier.Text;
+            var line = Line(variable) - wrapperLines;
+            if (field.Modifiers.Any(SyntaxKind.ConstKeyword))
+            {
+                throw new EditFailed($"Line {line}: {name} is a constant: the game's code has its value ({was}) written into each method " +
+                                     "that uses it. Change that number in those methods instead.");
+            }
+            if (now == null) throw new EditFailed($"Line {line}: give {name} a value (or put back the one it had).");
+            var value = Literal(variable.Initializer!.Value, field.Declaration.Type.ToString())
+                        ?? throw new EditFailed($"Line {line}: {name}'s new value has to be a number{(field.Declaration.Type.ToString() == "bool" ? " or true/false" : "")} " +
+                                                "written out (like 5, 2.5f or -1), not a calculation or a name.");
+            var isStatic = field.Modifiers.Any(SyntaxKind.StaticKeyword);
+            lines.Add($"value\t{name}\t{(isStatic ? "static" : "instance")}\t{value}");
+        }
+        return lines;
+    }
+
+    // A number or true/false written out (with a sign and C#'s suffixes), as plain text; null if
+    // it's anything else or doesn't fit `type`.
+    private static string? Literal(ExpressionSyntax expression, string type)
+    {
+        var negative = false;
+        while (expression is PrefixUnaryExpressionSyntax u && (u.IsKind(SyntaxKind.UnaryMinusExpression) || u.IsKind(SyntaxKind.UnaryPlusExpression)))
+        {
+            negative ^= u.IsKind(SyntaxKind.UnaryMinusExpression);
+            expression = u.Operand;
+        }
+        while (expression is ParenthesizedExpressionSyntax p) expression = p.Expression;
+        while (expression is CastExpressionSyntax c) expression = c.Expression;
+        if (expression is not LiteralExpressionSyntax literal) return null;
+        var value = literal.Token.Value;
+        var numeric = type is "float" or "double" or "int" or "uint" or "long" or "ulong" or "short" or "ushort" or "byte" or "sbyte"
+                      or "Single" or "Double" or "Int32" or "UInt32" or "Int64" or "UInt64" or "Int16" or "UInt16" or "Byte" or "SByte";
+        switch (value)
+        {
+            case bool b when !negative && type is "bool" or "Boolean":
+                return b ? "true" : "false";
+            case float or double or decimal when type is "float" or "double" or "Single" or "Double":
+            {
+                var d = Convert.ToDouble(value, System.Globalization.CultureInfo.InvariantCulture);
+                return (negative ? -d : d).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+            }
+            case int or uint or long or ulong when numeric:
+            {
+                var n = new System.Numerics.BigInteger(Convert.ToDecimal(value));
+                if (negative) n = -n;
+                if (type is "float" or "double" or "Single" or "Double") return ((double)n).ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+                return n.ToString();
+            }
+            default:
+                return null;
+        }
     }
 
     private static string FirstDifference(string a, string b)

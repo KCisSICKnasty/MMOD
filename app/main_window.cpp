@@ -85,6 +85,7 @@
 #include "scan_panel.hpp"
 #include "theme.hpp"
 #include "csharp_source.hpp"
+#include "class_outlines.hpp"
 #include "csharp_edit.hpp"
 #include "decompile_panel.hpp"
 #include "getting_started.hpp"
@@ -213,14 +214,19 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
         if (!client) return;
         QString error;
         QApplication::setOverrideCursor(Qt::WaitCursor);
-        const auto code = csharpSourceInGame(*client, className, method, &error);
+        // IL2CPP: no C# is left, so the class's outline (its fields' values and what its methods
+        // return can be changed).
+        const bool il2cpp = client->il2cpp();
+        const auto code = il2cpp ? classOutline(*client, *process_, className, nullptr, &error)
+                                 : csharpSourceInGame(*client, className, method, &error);
         QApplication::restoreOverrideCursor();
-        const QString what = method.isEmpty() ? className : className + "." + method;
+        const QString what = method.isEmpty() || il2cpp ? className : className + "." + method;
         if (!code) {
             decompilePanel_->showText(tr("No C# source for %1").arg(what), QStringLiteral("// ") + error);
         } else {
-            decompilePanel_->showCSharp(tr("C# source of %1 (from the game's assembly, by ILSpy's decompiler)").arg(what), *code,
-                                        className, method);
+            decompilePanel_->showCSharp(il2cpp ? tr("C# outline of %1 (IL2CPP: from the running game)").arg(what)
+                                               : tr("C# source of %1 (from the game's assembly, by ILSpy's decompiler)").arg(what),
+                                        *code, className, il2cpp ? QString() : method);
             const int edited = CSharpEdits::instance().edits(process_->pid(), className).size();
             decompilePanel_->setCSharpStatus(edited ? tr("%n method(s) of %1 run edited in the game (the code shown is the "
                                                          "game's own).", nullptr, edited).arg(className)
@@ -247,18 +253,20 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                     return;
                 }
                 const QString list = names->join(QStringLiteral(", "));
-                decompilePanel_->setCSharpStatus(
-                    tr("Applied: %1 run(s) as edited in the game. Revoke puts the game's own code back. Where the game "
-                       "had already built a method into another one, that place keeps the old code.").arg(list),
-                    false, any);
+                QString status = tr("Applied: %1 changed in the game. Revoke puts the game's own back.").arg(list);
+                if (!client->il2cpp()) {
+                    status += QLatin1Char(' ') + tr("Where the game had already built a method into another one, that place keeps the old code.");
+                }
+                for (const QString& note : CSharpEdits::instance().notes()) status += QLatin1Char(' ') + note;
+                decompilePanel_->setCSharpStatus(status, false, any);
                 log(tr("Edited C# in the game: %1 of %2.").arg(list, className));
             });
     connect(decompilePanel_, &DecompilePanel::csharpRevokeRequested, this, [this](const QString& className) {
         if (!process_) return;
         const int count = CSharpEdits::instance().revoke(*process_, className);
-        decompilePanel_->setCSharpStatus(tr("Revoked: the game's own code of %n method(s) runs again.", nullptr, count), false,
+        decompilePanel_->setCSharpStatus(tr("Revoked: %n edit(s); the game's own code and values are back.", nullptr, count), false,
                                          false);
-        log(tr("Put back the game's own code of %n edited C# method(s) of %1.", nullptr, count).arg(className));
+        log(tr("Put back the game's own code and values of %n C# edit(s) of %1.", nullptr, count).arg(className));
     });
     connect(memoryPanel_, &MemoryPanel::decompileRequested, this, decompile);
     connect(decompilePanel_, &DecompilePanel::logMessage, this, &MainWindow::log);
@@ -1527,7 +1535,7 @@ void MainWindow::detach() {
     // Edited C# methods get the game's own code back (MMOD couldn't revoke them once detached).
     if (process_->is_running()) {
         if (const int revoked = CSharpEdits::instance().revoke(*process_)) {
-            log(tr("Put back the game's own code of %n edited C# method(s).", nullptr, revoked));
+            log(tr("Put back the game's own code and values of %n C# edit(s).", nullptr, revoked));
         }
     }
     CSharpEdits::instance().forget(process_->pid());

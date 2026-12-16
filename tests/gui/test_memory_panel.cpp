@@ -73,6 +73,7 @@ private slots:
     void gameClockSpeed();
     void unityPanel();
     void unitySceneView();
+    void il2cppOutlineEdits();
     void unityGameViewWithoutPictures();
     void decompileTab();
     void screenshots();
@@ -738,6 +739,110 @@ void MemoryPanelTest::unityGameViewWithoutPictures() {
     game.waitForFinished(3000);
 }
 
+// IL2CPP games: the C# view shows the class's outline (static values filled in); a static value,
+// an object field's value (in every object) and a void method made to do nothing go into the game,
+// a method whose code IL2CPP shares with another is refused, and Revoke puts it all back.
+void MemoryPanelTest::il2cppOutlineEdits() {
+    QProcess game;
+    game.start(QStringLiteral(MMOD_TEST_TARGET_PATH), {QStringLiteral("--il2cpp")});
+    QVERIFY(game.waitForStarted(5000));
+    QString output;
+    for (int i = 0; i < 50 && !output.contains(QStringLiteral("[q] quit")); ++i) {
+        game.waitForReadyRead(100);
+        output += QString::fromLocal8Bit(game.readAllStandardOutput());
+    }
+    mmod::app::MainWindow window;
+    window.resize(1440, 900);
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window));
+    window.findChild<QAction*>(QStringLiteral("refreshProcessesAction"))->trigger();
+    window.findChild<QLineEdit*>(QStringLiteral("searchBox"))->setText(QStringLiteral("MMOD-TestTarget"));
+    auto* processes = window.findChild<QTableView*>(QStringLiteral("processView"));
+    for (int r = 0; r < processes->model()->rowCount(); ++r) {
+        if (processes->model()->index(r, 1).data().toString() == QString::number(game.processId())) processes->selectRow(r);
+    }
+    window.findChild<QAction*>(QStringLiteral("attachAction"))->trigger();
+    auto* panel = window.findChild<mmod::app::UnityPanel*>(QStringLiteral("unityPanel"));
+    QVERIFY(panel && panel->isUnityGame());
+    QString error;
+    QVERIFY2(panel->connectToGame(&error), qPrintable(error));
+    const auto pid = static_cast<std::uint32_t>(game.processId());
+    auto client = mmod::app::MonoLink::instance().client(pid);
+    QVERIFY(client);
+    auto process = mmod::Process::open(pid);
+    const auto stats = client->find("Game.PlayerStats");
+    QVERIFY(stats);
+    const auto fields = client->all_fields(*stats);
+    const auto players = mmod::mono::find_instances(process, *stats, 10, &fields);
+    QCOMPARE(players.size(), std::size_t{2});
+    std::uint32_t healthAt = 0, countAt = 0;
+    for (const auto& f : stats->fields) {
+        if (f.name == "health") healthAt = f.offset;
+        if (f.name == "count") countAt = f.offset;
+    }
+    auto health = [&](std::size_t i) { return process.read<float>(players[i] + healthAt).value_or(-1); };
+    auto count = [&] { return process.read<std::int32_t>(stats->static_data + countAt).value_or(-1); };
+    const float health0 = health(0), health1 = health(1);
+    const std::int32_t count0 = count();
+    const auto takeDamage = client->method_address("Game.PlayerStats:TakeDamage");
+    QVERIFY(takeDamage);
+    const auto firstByte = process.read<std::uint8_t>(*takeDamage).value_or(0);
+
+    QVERIFY(panel->showClass(QStringLiteral("Game.PlayerStats")));
+    auto* button = window.findChild<QPushButton*>(QStringLiteral("unityCSharpButton"));
+    QVERIFY(button->isEnabled());
+    QCOMPARE(button->text(), QStringLiteral("C# outline"));
+    button->click();
+    auto* decompiled = window.findChild<mmod::app::DecompilePanel*>(QStringLiteral("decompilePanel"));
+    const QString shown = decompiled->code();
+    QVERIFY2(shown.contains(QStringLiteral("public static int count = %1;").arg(count0)), qPrintable(shown));
+    auto* view = decompiled->findChild<QPlainTextEdit*>(QStringLiteral("decompileView"));
+    auto* edit = decompiled->findChild<QPushButton*>(QStringLiteral("csharpEditButton"));
+    auto* apply = decompiled->findChild<QPushButton*>(QStringLiteral("csharpApplyButton"));
+    auto* revoke = decompiled->findChild<QPushButton*>(QStringLiteral("csharpRevokeButton"));
+    auto* status = decompiled->findChild<QLabel*>(QStringLiteral("csharpEditStatus"));
+    QVERIFY(view && edit && apply && revoke && status);
+    edit->click();
+
+    // get_Health's code is also Inventory.get_Weight's: refused (once MMOD has gone through the methods).
+    QString changed = shown;
+    view->setPlainText(changed.replace(QStringLiteral("get_Health() { }"), QStringLiteral("get_Health() { return 5f; }")));
+    for (int i = 0; i < 100 && !status->text().contains(QStringLiteral("shared")); ++i) {
+        apply->click();
+        QTest::qWait(100);
+    }
+    QVERIFY2(status->text().contains(QStringLiteral("shared with 1 other method")), qPrintable(status->text()));
+    changed = shown;
+    view->setPlainText(changed.replace(QStringLiteral("TakeDamage(float amount) { }"), QStringLiteral("TakeDamage(float amount) { health = 1; }")));
+    apply->click();
+    QVERIFY2(status->text().contains(QStringLiteral("return a fixed value")), qPrintable(status->text()));
+
+    changed = shown;
+    changed.replace(QStringLiteral("public static int count = %1;").arg(count0), QStringLiteral("public static int count = 9;"));
+    changed.replace(QStringLiteral("private float health;"), QStringLiteral("private float health = 9.5f;"));
+    changed.replace(QStringLiteral("TakeDamage(float amount) { }"), QStringLiteral("TakeDamage(float amount) { return; }"));
+    view->setPlainText(changed);
+    apply->click();
+    QVERIFY2(status->text().startsWith(QStringLiteral("Applied")), qPrintable(status->text()));
+    QVERIFY2(status->text().contains(QStringLiteral("health was set in 2 Game.PlayerStats object(s)")), qPrintable(status->text()));
+    QCOMPARE(count(), 9);
+    QCOMPARE(health(0), 9.5f);
+    QCOMPARE(health(1), 9.5f);
+    QCOMPARE(process.read<std::uint8_t>(*takeDamage).value_or(0), std::uint8_t{0xC3});  // ret
+    QCOMPARE(mmod::app::CSharpEdits::instance().edits(pid).size(), 3);
+
+    revoke->click();
+    QVERIFY2(status->text().startsWith(QStringLiteral("Revoked")), qPrintable(status->text()));
+    QCOMPARE(count(), count0);
+    QCOMPARE(health(0), health0);
+    QCOMPARE(health(1), health1);
+    QCOMPARE(process.read<std::uint8_t>(*takeDamage).value_or(0), firstByte);
+    QVERIFY(mmod::app::CSharpEdits::instance().edits(pid).isEmpty());
+    window.findChild<QAction*>(QStringLiteral("detachAction"))->trigger();
+    game.kill();
+    game.waitForFinished(3000);
+}
+
 void MemoryPanelTest::unitySceneView() {
     QProcess game;
     game.start(QStringLiteral(MMOD_TEST_TARGET_PATH), {QStringLiteral("--il2cpp")});
@@ -1015,10 +1120,23 @@ void MemoryPanelTest::unityPanel() {
         QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("nonsense")), 60000);
         QVERIFY2(status->text().startsWith(QStringLiteral("Line ")), qPrintable(status->text()));
         QVERIFY(!revoke->isEnabled());
+        // A field's type can't change; its value can: set in each PlayerStats object, and put back.
+        changed = shown;
+        view->setPlainText(changed.replace(QStringLiteral("public int gold = 250;"), QStringLiteral("public long gold = 250;")));
+        apply->click();
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("Only the code inside methods")), 60000);
         changed = shown;
         view->setPlainText(changed.replace(QStringLiteral("public int gold = 250;"), QStringLiteral("public int gold = 9;")));
         apply->click();
-        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("Only the code inside methods")), 60000);
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().startsWith(QStringLiteral("Applied")), 60000);
+        QVERIFY2(status->text().contains(QStringLiteral("gold was set in 2 Game.PlayerStats object(s)")), qPrintable(status->text()));
+        QCOMPARE(process.read<std::int32_t>(player + 0x14).value_or(0), 9);
+        changed = shown;
+        view->setPlainText(changed.replace(QStringLiteral("public int gold = 250;"), QStringLiteral("public int gold = Count();")));
+        apply->click();
+        QTRY_VERIFY_WITH_TIMEOUT(status->text().contains(QStringLiteral("written out")), 60000);
+        revoke->click();
+        QCOMPARE(process.read<std::int32_t>(player + 0x14).value_or(0), 300);  // its own value again
         changed = shown;
         view->setPlainText(changed.replace(QStringLiteral("health -= amount;"), QStringLiteral("health -= amount * 2f;")));
         apply->click();
@@ -1065,7 +1183,7 @@ void MemoryPanelTest::unityPanel() {
     QVERIFY(!mmod::helper_loaded(process));
     QVERIFY(mmod::app::CSharpEdits::instance().edits(static_cast<std::uint32_t>(game.processId())).isEmpty());
     QVERIFY(window.findChild<QPlainTextEdit*>(QStringLiteral("logView"))->toPlainText().contains(
-        QStringLiteral("Put back the game's own code of 1 edited C# method(s).")));
+        QStringLiteral("Put back the game's own code and values of 1 C# edit(s).")));
     QTest::qWait(700);  // the Unity tab's refresh timer must not touch the closed game
     game.kill();
     game.waitForFinished(5000);

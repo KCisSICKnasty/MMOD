@@ -108,6 +108,23 @@ struct Writer {
     mono::Client& client;
     std::uint64_t codeBase;
     QHash<std::uint64_t, QString> names;  // class handle -> full name
+    // One class for the C# view: static values shown (read from the game), and which line is which.
+    const Process* process = nullptr;
+    std::vector<OutlineLine>* lines = nullptr;
+
+    int lineOf(const QString& out) const { return static_cast<int>(out.count('\n')); }
+
+    // ` = <value>` for a static number or bool field, read from the game now ("" if it can't be).
+    QString valueOf(const mono::ClassInfo& c, const mono::Field& f) const {
+        if (!process || !f.is_static() || f.is_const() || f.is_thread_static() || !c.static_data) return {};
+        const auto vt = mono::value_type_of(f);
+        if (!vt) return {};
+        std::vector<std::byte> bytes(static_cast<std::size_t>(vt->second));
+        if (process->read(c.static_data + f.offset, bytes.data(), bytes.size()) != bytes.size()) return {};
+        QString text = QString::fromStdString(format_value(vt->first, bytes));
+        if (vt->first == ValueType::Float) text += 'f';
+        return QStringLiteral(" = ") + text;
+    }
 
     QString nameOf(std::uint64_t klass) {
         if (!klass) return {};
@@ -162,9 +179,10 @@ struct Writer {
             if (f.is_const()) line += QStringLiteral(" const");
             else if (f.is_static()) line += QStringLiteral(" static");
             if (!f.is_const() && (f.flags & 0x20)) line += QStringLiteral(" readonly");
-            line += ' ' + csharpType(QString::fromStdString(f.type_name)) + ' ' + fieldName + ';';
+            line += ' ' + csharpType(QString::fromStdString(f.type_name)) + ' ' + fieldName + valueOf(c, f) + ';';
             if (f.is_thread_static()) line += QStringLiteral("  // one per thread");
             else if (!f.is_static()) line += QStringLiteral("  // 0x%1").arg(f.offset, 0, 16);
+            if (lines && indent.size() <= 4) lines->push_back({OutlineLine::Kind::Field, static_cast<int>(&f - c.fields.data()), lineOf(out)});
             out += line + '\n';
             any = true;
         }
@@ -199,6 +217,7 @@ struct Writer {
             }
             line += '(' + params.join(QStringLiteral(", ")) + ')';
             line += isInterface || m.is_abstract() ? QStringLiteral(";") : QStringLiteral(" { }");
+            if (lines && indent.size() <= 4) lines->push_back({OutlineLine::Kind::Method, static_cast<int>(&m - c.methods.data()), lineOf(out)});
             out += line + '\n';
         }
         for (const auto& [inner, innerEntry] : nested) {
@@ -211,6 +230,34 @@ struct Writer {
 };
 
 }  // namespace
+
+std::optional<QString> classOutline(mono::Client& client, const Process& process, const QString& className,
+                                    std::vector<OutlineLine>* lines, QString* error) {
+    std::string why;
+    const auto c = client.find(className.toStdString(), &why);
+    if (!c) {
+        if (error) *error = QString::fromStdString(why);
+        return std::nullopt;
+    }
+    mono::TypeEntry entry;
+    if (const auto types = client.types(c->image, &why)) {
+        for (const auto& t : *types) {
+            if (t.token == c->token) entry = t;
+        }
+    }
+    Writer writer{client, 0, {}, &process, lines};
+    if (lines) lines->clear();
+    QString text = QStringLiteral(
+        "// %1 is IL2CPP code: the game keeps only machine code, so this is an outline of the class.\n"
+        "// Edit, then Apply to the game: give a field a new value (= 2.5f; static ones show theirs now),\n"
+        "// or make a method return a fixed value ({ return 5; }) or, if it returns nothing, do nothing ({ return; }).\n\n")
+                       .arg(QString::fromStdString(c->name));
+    const QString ns = QString::fromStdString(c->ns);
+    if (!ns.isEmpty() && c->outer == 0) text += QStringLiteral("namespace ") + ns + QStringLiteral("\n{\n");
+    writer.write(text, *c, entry, ns.isEmpty() || c->outer != 0 ? QString() : QStringLiteral("    "), {});
+    if (!ns.isEmpty() && c->outer == 0) text += QStringLiteral("}\n");
+    return text;
+}
 
 bool isEngineAssembly(const QString& name) {
     static const QStringList prefixes = {"System", "mscorlib", "netstandard", "Mono.", "UnityEngine", "Unity.",

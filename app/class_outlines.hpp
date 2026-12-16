@@ -6,7 +6,12 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <vector>
 
+namespace mmod {
+class Process;
+}
 namespace mmod::mono {
 class Client;
 }
@@ -40,6 +45,19 @@ OutlineSummary writeClassOutlines(mmod::mono::Client& client, const QString& fol
 OutlineSummary writeClassOutlinesOf(std::uint32_t pid, const QString& folder, bool allAssemblies,
                                     const std::atomic<bool>* cancelled = nullptr,
                                     const std::function<void(int, int, const QString&)>& progress = {});
+
+// One class's outline (as above, without its nested classes), for the C# view of IL2CPP games:
+// static number and bool fields show their value now (`public static float Speed = 1.5f;`), and
+// `lines` says which line is which of the class's fields and methods (its ClassInfo's, by index),
+// so an edited outline can be read back (CSharpEdits).
+struct OutlineLine {
+    enum class Kind { Field, Method };
+    Kind kind;
+    int index;  // in ClassInfo::fields or ::methods
+    int line;   // from 0
+};
+std::optional<QString> classOutline(mmod::mono::Client& client, const mmod::Process& process, const QString& className,
+                                    std::vector<OutlineLine>* lines, QString* error);
 
 // Whether an assembly comes with Unity or .NET rather than the game (left out unless all are wanted).
 bool isEngineAssembly(const QString& name);

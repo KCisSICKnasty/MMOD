@@ -6,9 +6,15 @@
   **Edit**, change the code inside its methods or properties, and **Apply to the game**: the game
   runs your version from then on. **Revoke** puts the game's own code back (so do detaching and
   closing the game); nothing on disk changes. Mistakes are shown with their line. `base.` calls
-  work; fields, names, parameters, new methods and constructors can't be changed, and generic
+  work; names, types, parameters, new methods and constructors can't be changed, and generic
   methods can't be edited. Short methods the game had already built into others keep their old
-  code there. IL2CPP games have no C# to edit.
+  code there.
+- **Change values in code.** In the C# source, change a field's value (`= 250` to `= 9999`) and
+  apply: static fields are set, and object fields in every object of the class there is now;
+  Revoke puts each one's own value back. Constants are refused with where to change them instead.
+- **IL2CPP games too.** The Unity tab's **C# outline** shows an IL2CPP class with its static values;
+  change a field's value, or make a method return a fixed number or true/false, or do nothing
+  (64-bit games). Methods whose machine code IL2CPP shares with others are refused.
 - **RPG Maker MV and MZ games.** Tools > Dump game files copies out their database, maps and events
   (JSON), their JavaScript, and their images and sounds, decrypting encrypted ones (with the
   game's key, or the key worked out from an image when the game doesn't keep it). Edited files go

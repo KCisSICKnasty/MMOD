@@ -913,13 +913,16 @@ void UnityPanel::updateControls() {
     assemblyBox_->setEnabled(client_ != nullptr);
     searchEdit_->setEnabled(client_ != nullptr);
     findObjectsButton_->setEnabled(client_ && shown_ && !shown_->value_type);
-    csharpButton_->setEnabled(client_ && shown_ && !client_->il2cpp());
+    csharpButton_->setEnabled(client_ && shown_);
+    csharpButton_->setText(client_ && client_->il2cpp() ? tr("C# outline") : tr("C# source"));
     // Only where something is obfuscated.
     suggestButton_->setVisible(client_ && shown_ &&
                                (shown_->obfuscated() || std::any_of(shown_->fields.begin(), shown_->fields.end(),
                                                                     [](const auto& f) { return f.key != f.raw_name; })));
-    csharpButton_->setToolTip(client_ && client_->il2cpp() ? tr("IL2CPP games have no C# code left; use Decompile on a method")
-                                                           : tr("The class's C# code, from the game's assembly on disk"));
+    csharpButton_->setToolTip(client_ && client_->il2cpp()
+                                  ? tr("IL2CPP games have no C# code left: the class's outline from the running game, where "
+                                       "fields' values and what methods return can be changed (Decompile shows a method's code)")
+                                  : tr("The class's C# code, from the game's assembly on disk, to read or edit"));
     auto* item = tree_->currentItem();
     const auto it = item ? nodes_.find(item) : nodes_.end();
     addButton_->setEnabled(it != nodes_.end() && it->second.isField && it->second.pointer &&

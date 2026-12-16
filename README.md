@@ -320,9 +320,18 @@ the source and how to contribute.
   (`base.` calls included), and **Apply to the game**: MMOD compiles the changed methods (Roslyn)
   into a small assembly the game loads, and the game runs them instead of its own until you press
   **Revoke**, detach, or the game closes. Nothing on disk changes. A mistake is shown with its line;
-  fields, names, parameters, new methods and constructors can't change, and generic methods can't be
+  names, types, parameters, new methods and constructors can't change, and generic methods can't be
   edited. Where the game had already built a short method into another (inlining), that place
-  keeps the old code. Lua: `mono.find`,
+  keeps the old code. **Values:** change a field's value where it's written (`public int gold = 250;`
+  to `= 9999;`): a static field is set where it is, an object's field in every object of the class
+  there is now (objects made later start with the game's value), and Revoke puts each one's own
+  value back. Constants can't change (the game's code has their number written into each method
+  that uses it: change it there). **IL2CPP games** have no C# left, so **C# outline** shows the
+  class from the running game, static values filled in: change a field's value the same way, or make
+  a method return a fixed value (`{ return 5; }`, `{ return true; }`) or, if it returns nothing, do
+  nothing (`{ return; }`); MMOD writes that as the method's machine code (64-bit games). A method
+  whose code IL2CPP shares with other methods (it merges identical ones) is refused, since changing
+  it would change them too. Lua: `mono.find`,
   `mono.read`/`mono.write`, `mono.instances`, `mono.method`; agents: `mono_connect` (needs
   approval), `mono_find_classes`, `mono_describe`, `mono_find_objects`, `mono_method`, and mono
   paths in `read_value`/`write_value`/`add_to_address_list`. In IL2CPP games paths are shown as
