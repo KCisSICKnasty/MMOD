@@ -119,6 +119,23 @@ internal static class Edit
             if (Text(shownCode[i].Body) != Text(editedCode[i].Body)) changed.Add((shownCode[i], editedCode[i]));
         }
         if (changed.Count == 0 && values.Count > 0 && mod == null) return values;
+        if (mod != null)
+        {
+            if (changed.Count == 0 && values.All(v => v.Split('\t')[2] != "static"))
+            {
+                throw new EditFailed("Only objects' values changed, and those can't go into a mod (the objects don't exist yet " +
+                                     "when it loads). Apply them to the game instead.");
+            }
+            var readOnly = Fields(editedTree, simple).Where(f => f.Field.Modifiers.Any(SyntaxKind.StaticKeyword) &&
+                                                                 f.Field.Modifiers.Any(SyntaxKind.ReadOnlyKeyword))
+                                                     .Select(f => f.Variable.Identifier.Text).ToHashSet();
+            var bad = values.Select(v => v.Split('\t')[1]).FirstOrDefault(readOnly.Contains);
+            if (bad != null)
+            {
+                throw new EditFailed($"{bad} is static readonly: Mono builds its value into the game's code as it compiles it, so " +
+                                     "a mod can't reliably change it. Change the number in the methods that use it.");
+            }
+        }
         if (changed.Count == 0 && values.Count == 0)
         {
             // Changed code of a class inside it: that class is edited from its own C# source.
@@ -228,16 +245,18 @@ internal static class Edit
         return root.NormalizeWhitespace().ToFullString();
     }
 
+    // The fields of the shown class (not of classes inside it), in order.
+    private static List<(FieldDeclarationSyntax Field, VariableDeclaratorSyntax Variable)> Fields(SyntaxTree tree, string simple) =>
+        tree.GetCompilationUnitRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
+            .Where(t => t.Identifier.Text == simple || t.Identifier.Text == Wrapper)
+            .SelectMany(t => t.Members.OfType<FieldDeclarationSyntax>())
+            .SelectMany(f => f.Declaration.Variables.Select(v => (f, v)))
+            .ToList();
+
     // The fields of the shown class whose value changed: "value" lines (see the top). Refuses
     // constants and anything but a number or true/false.
     private static List<string> Values(SyntaxTree shown, SyntaxTree edited, string simple, int wrapperLines)
     {
-        static List<(FieldDeclarationSyntax Field, VariableDeclaratorSyntax Variable)> Fields(SyntaxTree tree, string simple) =>
-            tree.GetCompilationUnitRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
-                .Where(t => t.Identifier.Text == simple || t.Identifier.Text == Wrapper)
-                .SelectMany(t => t.Members.OfType<FieldDeclarationSyntax>())
-                .SelectMany(f => f.Declaration.Variables.Select(v => (f, v)))
-                .ToList();
         // A class inside the shown one is edited from its own C# source.
         var innerBefore = shown.GetCompilationUnitRoot().DescendantNodes().OfType<TypeDeclarationSyntax>()
                                .Where(t => t.Identifier.Text != simple && t.Identifier.Text != Wrapper).ToList();
@@ -491,20 +510,44 @@ internal static class Edit
         sb.AppendLine("private void Awake() {");
         sb.AppendLine($"var harmony = new global::HarmonyLib.Harmony({Quote("mmod." + name)});");
         sb.AppendLine($"var module = typeof({orig}).Module;");
+        sb.AppendLine("var changed = 0;");
+        // Each method found by its token, and checked to be the one it was (a game update moves
+        // tokens): one that isn't is left alone and said in BepInEx's log.
         for (int i = 0; i < methods.Count; i++)
         {
-            sb.AppendLine($"harmony.Patch(module.ResolveMethod(0x{MetadataTokens.GetToken(methods[i].Method.MetadataToken):X8}), " +
-                          $"new global::HarmonyLib.HarmonyMethod(typeof({name}_Patches).GetMethod(\"P{i}\")));");
+            var x = methods[i];
+            var types = x.Parameters.Select(p =>
+            {
+                var parameter = SyntaxFactory.ParseParameterList("(" + p + ")").Parameters[0];
+                var byRef = parameter.Modifiers.Any(SyntaxKind.RefKeyword) || parameter.Modifiers.Any(SyntaxKind.OutKeyword) ||
+                            parameter.Modifiers.Any(SyntaxKind.InKeyword);
+                return $"typeof({parameter.Type})" + (byRef ? ".MakeByRefType()" : "");
+            });
+            sb.AppendLine("try {");
+            sb.AppendLine($"var m = module.ResolveMethod(0x{MetadataTokens.GetToken(x.Method.MetadataToken):X8});");
+            sb.AppendLine($"var expected = new global::System.Type[] {{ {string.Join(", ", types)} }};");
+            sb.AppendLine($"if (!Same(m, typeof({orig}), {Quote(x.Method.Name)}, expected)) " +
+                          $"Logger.LogWarning({Quote($"{x.Label} isn't where it was (the game was updated?): left as the game has it.")});");
+            sb.AppendLine($"else {{ harmony.Patch(m, new global::HarmonyLib.HarmonyMethod(typeof({name}_Patches).GetMethod(\"P{i}\"))); changed++; }}");
+            sb.AppendLine($"}} catch (global::System.Exception e) {{ Logger.LogError({Quote(x.Label + ": ")} + e.Message); }}");
         }
         foreach (var v in values)
         {
             var cols = v.Split('\t');
             if (cols[2] != "static") continue;
-            sb.AppendLine($"{{ var f = typeof({orig}).GetField({Quote(cols[1])}, (global::System.Reflection.BindingFlags)60); " +
+            sb.AppendLine($"try {{ var f = typeof({orig}).GetField({Quote(cols[1])}, (global::System.Reflection.BindingFlags)60); " +
                           $"f.SetValue(null, global::System.Convert.ChangeType({Quote(cols[3])}, f.FieldType, " +
-                          "global::System.Globalization.CultureInfo.InvariantCulture)); }");
+                          "global::System.Globalization.CultureInfo.InvariantCulture)); changed++; } " +
+                          $"catch (global::System.Exception e) {{ Logger.LogError({Quote(cols[1] + ": ")} + e.Message); }}");
         }
-        sb.AppendLine($"Logger.LogInfo({Quote($"{title}: {methods.Count} method(s) changed")});");
+        sb.AppendLine($"Logger.LogInfo({Quote(title + ": ")} + changed + {Quote($" of {methods.Count + values.Count(v => v.Split('\t')[2] == "static")} change(s) made")});");
+        sb.AppendLine("}");
+        sb.AppendLine("private static bool Same(global::System.Reflection.MethodBase m, global::System.Type type, string name, global::System.Type[] parameters) {");
+        sb.AppendLine("if (m == null || m.DeclaringType != type || m.Name != name) return false;");
+        sb.AppendLine("var have = m.GetParameters();");
+        sb.AppendLine("if (have.Length != parameters.Length) return false;");
+        sb.AppendLine("for (int i = 0; i < have.Length; i++) if (have[i].ParameterType != parameters[i]) return false;");
+        sb.AppendLine("return true;");
         sb.AppendLine("}");
         sb.AppendLine("}");
         sb.AppendLine($"public static class {name}_Patches {{");

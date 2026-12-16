@@ -377,7 +377,12 @@ int CSharpEdits::revoke(mmod::Process& process, const QString& className, QStrin
             ++it;
             continue;
         }
-        if (!undo(process, *it) && notPutBack) *notPutBack << it->method;
+        if (!undo(process, *it)) {
+            // Kept, so Revoke (or detaching) can try again.
+            if (notPutBack) *notPutBack << it->method;
+            ++it;
+            continue;
+        }
         it = edits_.erase(it);
         ++count;
     }
@@ -603,12 +608,19 @@ std::optional<QStringList> CSharpEdits::applyOutline(mmod::mono::Client& client,
         const auto code = client.compile(m.handle, &why);
         if (!code || !*code) return failAt(QString::fromStdString(why));
         const auto info = client.method_at(*code, &why);
+        if (info && info->others_unknown) {
+            return failAt(QStringLiteral("MMOD couldn't go through all of the game's methods, so it can't tell whether this one's "
+                                         "code is shared with others; it won't change it."));
+        }
         if (!info || !info->others) return failAt(QStringLiteral("MMOD is still going through the game's methods; try again in a moment."));
         if (*info->others > 0) {
             return failAt(tr("its code is shared with %n other method(s) (IL2CPP made them one because their code was the "
                                          "same), so changing it would change those too.", nullptr, static_cast<int>(*info->others)));
         }
-        if (info->size > 0 && info->size < static_cast<quint32>(stub->size())) {
+        if (info->size == 0) {
+            return failAt(QStringLiteral("MMOD can't tell how long its code is (a very small method), so it won't change it."));
+        }
+        if (info->size < static_cast<quint32>(stub->size())) {
             return failAt(QStringLiteral("its code is too short to change (%1 bytes).").arg(info->size));
         }
         patches.push_back({name, *code, *stub});

@@ -173,6 +173,8 @@ struct MethodAt {
     // them. A lower bound (methods outside the game's own assemblies are only counted once MMOD
     // has looked at their class); nullopt while MMOD is still indexing the game's methods. Mono: 0.
     std::optional<std::uint32_t> others = 0;
+    // IL2CPP: some classes' methods couldn't be gone through, so `others` (nullopt) can't be known.
+    bool others_unknown = false;
     bool shared() const { return others.value_or(0) > 0; }
     // `name`, or for shared code "System.Object..ctor (code shared with 12+ other methods)".
     std::string label() const;

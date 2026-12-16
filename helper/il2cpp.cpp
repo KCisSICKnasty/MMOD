@@ -7,8 +7,8 @@
 //   assemblies, types <image>, class <image> <token>, find <namespace>\t<name>[\t<image>],
 //   describe <class>, jit <method>, method-at <address>, object-class <object>, call <method>...
 //   (see mono.cpp; method-at adds "\t<other methods sharing the code>\t<1 once every method of every
-//   assembly is indexed, so that count is complete>"; in call, parameters are written as MMOD shows
-//   them here: "(System.Int32)")
+//   assembly is indexed, so that count is complete; 2 if some couldn't be>"; in call, parameters
+//   are written as MMOD shows them here: "(System.Int32)")
 //
 // In IL2CPP an object starts with its class (not a vtable), so the class description's "vtable"
 // column is the class itself: that's what objects of the class begin with.
@@ -140,6 +140,7 @@ std::unordered_set<std::uintptr_t> g_indexed;
 // (Unity's, .NET's), so how many methods share a piece of code is known for sure: g_allCode.
 std::atomic<int> g_gameCode{0};
 std::atomic<bool> g_allCode{false};
+std::atomic<bool> g_allCodeFailed{false};  // some classes couldn't be gone through: the count can't be known
 std::atomic<bool> g_stopIndexing{false};
 HANDLE g_indexThread = nullptr;
 thread_local void* t_thread = nullptr;
@@ -398,8 +399,9 @@ void indexKnownMethods() {
 
 // Every method of the classes of the assemblies `own` picks (the game's own, Assembly-CSharp*.dll,
 // or the others), added to the index. It doesn't hold g_lock while it asks IL2CPP (the runtime's
-// own locks keep that safe), only to add what it found. False if it was stopped.
-bool indexImages(bool own) {
+// own locks keep that safe), only to add what it found. False if it was stopped; `failed` counts
+// classes whose methods couldn't be listed (what was found is kept).
+bool indexImages(bool own, int* failed) {
     std::vector<std::uintptr_t> classes;  // masked
     {
         std::lock_guard lock(g_lock);
@@ -412,18 +414,18 @@ bool indexImages(bool own) {
         }
     }
     std::vector<std::pair<std::uintptr_t, void*>> found;
-    try {
-        for (const std::uintptr_t hidden : classes) {
-            if (g_stopIndexing) return false;
+    for (const std::uintptr_t hidden : classes) {
+        if (g_stopIndexing) break;
+        try {
             void* klass = reinterpret_cast<void*>(masked(hidden));
             if (g_api.class_is_generic && g_api.class_is_generic(klass)) continue;
             void* iter = nullptr;
             while (void* method = g_api.class_get_methods(klass, &iter)) {
                 if (void* code = methodCode(method)) found.emplace_back(reinterpret_cast<std::uintptr_t>(code), method);
             }
+        } catch (...) {
+            ++*failed;
         }
-    } catch (...) {
-        return false;
     }
     std::lock_guard lock(g_lock);
     for (const auto& [code, method] : found) {
@@ -437,9 +439,13 @@ bool indexImages(bool own) {
 // assembly's (so shared code is counted in full), on a thread of its own.
 DWORD WINAPI indexGameCode(void*) {
     void* thread = g_api.thread_attach(g_api.domain_get());
-    if (indexImages(true)) {
-        g_gameCode = 2;
-        if (indexImages(false)) g_allCode = true;
+    int failed = 0;
+    if (indexImages(true, &failed)) {
+        g_gameCode = 2;  // what was found is used even if some classes failed
+        if (indexImages(false, &failed)) {
+            if (failed == 0) g_allCode = true;
+            else g_allCodeFailed = true;
+        }
     }
     g_api.thread_detach(thread);
     HMODULE self = nullptr;
@@ -895,7 +901,7 @@ std::string answerLocked(const std::string& request) {
         return "ok " + hex(method) + "\t" + hex(klass) + "\t" + clean(klass ? g_api.class_get_namespace(klass) : "") + "\t" +
                clean(klass ? g_api.class_get_name(klass) : "") + "." + clean(g_api.method_get_name(method)) + "\t" +
                hex(start) + "\t" + hex(static_cast<U32>(size)) + "\t" +
-               hex(g_sharedBy.count(start) ? g_sharedBy[start] : 0) + "\t" + (g_allCode ? "1" : "0");
+               hex(g_sharedBy.count(start) ? g_sharedBy[start] : 0) + "\t" + (g_allCode ? "1" : g_allCodeFailed ? "2" : "0");
     }
     if (command == "object-class") {
         if (args.size() != 1 || !parse(args[0], &a) || a < 0x10000) return "error object-class needs an object address";

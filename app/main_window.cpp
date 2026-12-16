@@ -270,6 +270,12 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                     decompilePanel_->setCSharpStatus(tr("Not connected to the game's C# code any more."), true, any);
                     return;
                 }
+                if (client->il2cpp()) {
+                    decompilePanel_->setCSharpStatus(tr("Saving as a mod works for Mono games (BepInEx 5) so far; in IL2CPP games, "
+                                                        "changes are applied while the game runs."),
+                                                     true, any);
+                    return;
+                }
                 // The mod loader: BepInEx 5 in the game's folder.
                 const QString game = gameFolderOf(QString::fromStdWString(process_->path()));
                 const QString core = QDir(game).filePath(QStringLiteral("BepInEx/core"));
@@ -306,11 +312,24 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
                     decompilePanel_->setCSharpStatus(error, true, any);
                     return;
                 }
+                // An earlier mod of the same class would change the same methods: it's switched off.
+                QStringList off;
+                for (const ModInfo& m : library.mods()) {
+                    if (m.enabled && m.name != added && m.name != name && m.installTo == QStringLiteral("BepInEx/plugins") &&
+                        (m.name == tr("%1 edits (MMOD)").arg(simple) || m.name.startsWith(tr("%1 edits ").arg(simple))) &&
+                        m.name.endsWith(QStringLiteral("(MMOD)")) && library.setEnabled(m.name, false).ok) {
+                        off << m.name;
+                    }
+                }
                 const ModChange on = library.setEnabled(added.isEmpty() ? name : added, true);
                 QString status = on.ok ? tr("Saved as the mod \"%1\", switched on (Tools > Mods): BepInEx loads it each time the game "
                                             "starts, from the next start on.").arg(added.isEmpty() ? name : added)
                                        : tr("Saved as the mod \"%1\" in Tools > Mods, but it couldn't be switched on: %2")
                                              .arg(added.isEmpty() ? name : added, on.error);
+                if (!off.isEmpty()) {
+                    status += QLatin1Char(' ') + tr("The earlier %1 was switched off (it changes the same class).")
+                                                     .arg(off.join(QStringLiteral(", ")));
+                }
                 if (!skipped.isEmpty()) {
                     status += QLatin1Char(' ') + tr("Objects' values (%1) can't go into a mod: the objects don't exist yet when it "
                                                     "loads.").arg(skipped.join(QStringLiteral(", ")));

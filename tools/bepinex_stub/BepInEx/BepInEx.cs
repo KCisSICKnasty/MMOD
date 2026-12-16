@@ -17,6 +17,8 @@ namespace BepInEx.Logging
 {
     public sealed class ManualLogSource
     {
-        public void LogInfo(object data) { }
+        public void LogInfo(object data) => System.Console.WriteLine("[Info] " + data);
+        public void LogWarning(object data) => System.Console.WriteLine("[Warning] " + data);
+        public void LogError(object data) => System.Console.WriteLine("[Error] " + data);
     }
 }

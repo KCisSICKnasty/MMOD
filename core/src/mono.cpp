@@ -1564,6 +1564,7 @@ std::optional<MethodAt> Client::method_at(Address code, std::string* error) {
     if (cols.size() >= 8) {  // IL2CPP: other methods with the same code, and whether that count is final
         const auto others = static_cast<std::uint32_t>(hexNumber(cols[6]));
         m.others = others > 0 || cols[7] == "1" ? std::optional<std::uint32_t>(others) : std::nullopt;
+        m.others_unknown = !m.others && cols[7] == "2";
     }
     if (m.klass) {
         if (const auto c = describe(m.klass)) {
