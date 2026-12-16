@@ -140,6 +140,10 @@ internal sealed class GameBackup
         return (copy, current);
     }
 
+    // MMOD's copy of the game's own `relative`, if it changed that file (null if it didn't).
+    public string? KeptCopy(string relative) =>
+        Find(relative) is { Added: false } && File.Exists(CopyOf(relative)) ? CopyOf(relative) : null;
+
     // Notes `relative` (a path in the game's folder that the game doesn't have) as one MMOD adds, so
     // undo deletes it. `madeByGame`: the game makes it, from a file MMOD adds.
     public void AddNew(string relative, bool madeByGame = false)

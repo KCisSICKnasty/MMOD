@@ -272,6 +272,8 @@ std::optional<UnpackedSave> unpack_save(const QByteArray& file) {
     if (const auto inside = inflateZlib(file); inside && looksLikeJson(*inside)) {
         return UnpackedSave{SavePacking::Zlib, *inside};
     }
+    // Each compressed byte as a character: zlib's first byte (0x78, "x") is the file's first byte too.
+    if (file.isEmpty() || static_cast<unsigned char>(file[0]) != 0x78) return std::nullopt;
     if (const auto text = strictUtf8(file)) {
         QByteArray bytes;
         bytes.reserve(text->size());
@@ -312,9 +314,9 @@ std::optional<QByteArray> pack_save(const QByteArray& inside, SavePacking packin
 QString save_packing_name(SavePacking packing) {
     switch (packing) {
     case SavePacking::None: return {};
-    case SavePacking::LzString: return QCoreApplication::translate("SaveFields", "RPG Maker MV save (compressed)");
+    case SavePacking::LzString: return QCoreApplication::translate("SaveFields", "JSON compressed with LZString (as RPG Maker MV saves)");
     case SavePacking::Zlib:
-    case SavePacking::ZlibText: return QCoreApplication::translate("SaveFields", "RPG Maker MZ save (compressed)");
+    case SavePacking::ZlibText: return QCoreApplication::translate("SaveFields", "JSON compressed with zlib (as RPG Maker MZ saves)");
     }
     return {};
 }

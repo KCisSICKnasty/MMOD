@@ -24,6 +24,8 @@ internal sealed class RpaArchive
     public long IndexOffset { get; private set; }
     public bool Python3 { get; private set; }  // the index uses Python 3's bytes
     public Dictionary<string, List<Part>> Entries { get; } = new(StringComparer.Ordinal);
+    // Names kept as bytes (Python 2's str) in the index: written back as those bytes.
+    private readonly Dictionary<string, byte[]> bytesNames_ = new(StringComparer.Ordinal);
 
     private RpaArchive(string file) => File = file;
 
@@ -57,7 +59,7 @@ internal sealed class RpaArchive
         z.CopyTo(m);
         var bytes = m.ToArray();
         rpa.Python3 = bytes.Length >= 2 && bytes[0] == 0x80 && bytes[1] >= 3;
-        if (Pickle.Read(bytes) is not Dictionary<object, object?> index) throw new InvalidDataException($"{Path.GetFileName(file)}'s index isn't a list of files.");
+        if (Pickle.Read(bytes, rpa.bytesNames_) is not Dictionary<object, object?> index) throw new InvalidDataException($"{Path.GetFileName(file)}'s index isn't a list of files.");
         foreach (var (k, v) in index)
         {
             if (k is not string name || v is not List<object?> parts) continue;
@@ -119,7 +121,8 @@ internal sealed class RpaArchive
             foreach (var (name, parts) in Entries)
             {
                 if (without.Contains(name)) continue;
-                w.Text(name);
+                if (bytesNames_.TryGetValue(name, out var raw)) w.Bytes(raw, Python3);
+                else w.Text(name);
                 w.EmptyList();
                 w.Mark();
                 foreach (var part in parts)

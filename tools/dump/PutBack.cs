@@ -183,24 +183,19 @@ internal static class PutBack
         }
         GameBackup.EnsureGameClosed(game);
         var backup = GameBackup.For(game);
-        // Every file the dump came from has to be the game's own (checked before anything is copied).
+        // Each file that gets written has to be the game's own, as dumped (checked before anything is
+        // copied); the game's other files may have changed since (saves, settings) or gone.
         var current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (file, sha) in manifest.Sources)
+        foreach (var file in byFile.Keys.Concat(loose.Keys)) current[file] = CheckSource(manifest, backup, game, file);
+        // Files changed before but not now: back to the game's own.
+        foreach (var file in manifest.Sources.Keys.Where(f => !current.ContainsKey(f) && backup.Find(f) != null))
         {
             var path = Path.Combine(game, file);
-            if (!File.Exists(path)) throw new FileNotFoundException($"The game's {file} isn't there any more.");
-            current[file] = DumpManifest.Sha256Of(path);
-            if (!string.Equals(backup.OriginalSha256(file, current[file]), sha, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    "This dump was made from a different version of the game's files (the game was updated since, or it was dumped with " +
-                    "MMOD's changes in it). Undo MMOD's changes to the game, dump it again, and make your changes in the new dump.");
-            }
+            if (File.Exists(path)) current[file] = DumpManifest.Sha256Of(path);
         }
-        // Files changed before but not now: back to the game's own.
         var reset = manifest.Sources.Keys
                                     .Where(f => !byFile.ContainsKey(f) && !loose.ContainsKey(f) && backup.Find(f) is { } e &&
-                                                current[f] != e.OriginalSha256)
+                                                current.TryGetValue(f, out var sha) && sha != e.OriginalSha256)
                                     .ToList();
         var files = byFile.Keys.Concat(loose.Keys).Concat(reset).ToList();
         foreach (var file in files) GameBackup.EnsureGameClosed(game, Path.Combine(game, file));
@@ -228,6 +223,23 @@ internal static class PutBack
         return changed.Count;
     }
 
+    // The SHA-256 the game's `file` has now; throws unless it's (or MMOD's backup of it is) the file
+    // the dump was made from.
+    private static string CheckSource(DumpManifest manifest, GameBackup backup, string game, string file)
+    {
+        var path = Path.Combine(game, file);
+        if (!File.Exists(path)) throw new FileNotFoundException($"The game's {file} isn't there any more.");
+        var current = DumpManifest.Sha256Of(path);
+        if (!manifest.Sources.TryGetValue(file, out var sha) ||
+            !string.Equals(backup.OriginalSha256(file, current), sha, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"The game's {file} isn't the one this dump was made from (the game was updated since, or it was dumped with MMOD's " +
+                "changes in it). Undo MMOD's changes to the game, dump it again, and make your changes in the new dump.");
+        }
+        return current;
+    }
+
     // Ren'Py: each changed file goes in loose, in the game's game/ folder (Ren'Py reads loose files
     // before its archives); a changed script (.rpy) also has its compiled .rpyc taken out of the
     // archive it's in (Ren'Py would load both), and the .rpyc Ren'Py makes from it is noted so undo
@@ -237,6 +249,7 @@ internal static class PutBack
     {
         var gameDir = Path.Combine(game, "game");
         var loose = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);  // game-relative path -> bytes
+        var from = new HashSet<string>(StringComparer.OrdinalIgnoreCase);              // the game files they came from
         foreach (var item in changed)
         {
             var bytes = File.ReadAllBytes(Path.Combine(dump, item.File));
@@ -246,10 +259,12 @@ internal static class PutBack
                 if (item.Put == DumpManifest.Put.File)
                 {
                     target = entry;
+                    from.Add(entry);
                 }
                 else if (item.Put == DumpManifest.Put.RenPy && entry.LastIndexOf('|') is var bar and > 0)
                 {
                     target = "game/" + entry[(bar + 1)..];
+                    from.Add(entry[..bar]);
                 }
                 else
                 {
@@ -261,27 +276,18 @@ internal static class PutBack
         }
         GameBackup.EnsureGameClosed(game);
         var backup = GameBackup.For(game);
-        // The archives (and loose files) the dump came from have to be the game's own.
+        // The archives and loose files the changed ones came from have to be the game's own, as dumped
+        // (the game's other files may have changed since: saves, settings).
         var current = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (file, sha) in manifest.Sources)
-        {
-            var path = Path.Combine(game, file);
-            if (!File.Exists(path)) throw new FileNotFoundException($"The game's {file} isn't there any more.");
-            current[file] = DumpManifest.Sha256Of(path);
-            if (!string.Equals(backup.OriginalSha256(file, current[file]), sha, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    "This dump was made from a different version of the game's files (the game was updated since, or it was dumped with " +
-                    "MMOD's changes in it). Undo MMOD's changes to the game, dump it again, and make your changes in the new dump.");
-            }
-        }
+        foreach (var file in from) current[file] = CheckSource(manifest, backup, game, file);
         // Scripts: their compiled .rpyc, in an archive (taken out of it) and loose (Ren'Py makes it).
-        var archives = manifest.Sources.Keys.Where(f => f.EndsWith(".rpa", StringComparison.OrdinalIgnoreCase)).ToList();
+        // The archives' lists of files, as the game has them (MMOD's copy where it changed one).
         var originals = new Dictionary<string, RpaArchive>(StringComparer.OrdinalIgnoreCase);
-        foreach (var archive in archives)
+        foreach (var archive in manifest.Sources.Keys.Where(f => f.EndsWith(".rpa", StringComparison.OrdinalIgnoreCase)))
         {
-            var (copy, _) = backup.Original(archive, current[archive], log.Note);
-            originals[archive] = RpaArchive.Open(copy) ?? throw new InvalidDataException($"MMOD's copy of {archive} isn't an archive.");
+            var path = backup.KeptCopy(archive) ?? Path.Combine(game, archive);
+            if (!File.Exists(path)) continue;
+            if (RpaArchive.Open(path) is { } rpa) originals[archive] = rpa;
         }
         var hide = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         var compiled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -300,6 +306,7 @@ internal static class PutBack
             }
         }
         compiled.ExceptWith(loose.Keys);
+        foreach (var archive in hide.Keys.Where(a => !current.ContainsKey(a))) current[archive] = CheckSource(manifest, backup, game, archive);
 
         // What an earlier put back changed that this one doesn't: back to the game's own.
         var wanted = new HashSet<string>(loose.Keys.Concat(hide.Keys).Concat(compiled), StringComparer.OrdinalIgnoreCase);

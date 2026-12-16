@@ -14,7 +14,9 @@ internal static class Pickle
 {
     // Python's values as: null, bool, BigInteger, double, string, byte[], List<object?> (list),
     // object?[] (tuple), Dictionary<object, object?> (dict; keys strings, numbers or byte arrays).
-    public static object? Read(byte[] data)
+    // `bytesKeys`: where a dict's key was bytes (Python 2's str), its text -> its bytes, so it can be
+    // written back the same.
+    public static object? Read(byte[] data, Dictionary<string, byte[]>? bytesKeys = null)
     {
         var stack = new List<object?>();
         var marks = new Stack<int>();
@@ -57,7 +59,7 @@ internal static class Pickle
         void SetItems(object? target, List<object?> items)
         {
             if (target is not Dictionary<object, object?> dict || items.Count % 2 != 0) throw Bad("is damaged");
-            for (var i = 0; i < items.Count; i += 2) dict[Key(items[i])] = items[i + 1];
+            for (var i = 0; i < items.Count; i += 2) dict[Key(items[i], bytesKeys)] = items[i + 1];
         }
 
         for (var steps = 0; ; ++steps)
@@ -185,12 +187,26 @@ internal static class Pickle
     private static InvalidDataException Code(byte op, string? name) =>
         new($"The game's index holds something other than plain data (pickle opcode 0x{op:X2}{(name != null ? ", " + name : "")}); MMOD doesn't read it.");
 
-    private static object Key(object? k) => k switch
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, throwOnInvalidBytes: true);
+
+    private static object Key(object? k, Dictionary<string, byte[]>? bytesKeys)
     {
-        string or BigInteger or bool or double => k,
-        byte[] b => Encoding.Latin1.GetString(b),  // Python 2 str keys
-        _ => throw Bad("has a key MMOD doesn't read"),
-    };
+        switch (k)
+        {
+            case string or BigInteger or bool or double:
+                return k;
+            case byte[] b:  // Python 2's str: UTF-8 text (as Ren'Py's names), else one byte a character
+            {
+                string text;
+                try { text = StrictUtf8.GetString(b); }
+                catch (DecoderFallbackException) { text = Encoding.Latin1.GetString(b); }
+                if (bytesKeys != null) bytesKeys[text] = b;
+                return text;
+            }
+            default:
+                throw Bad("has a key MMOD doesn't read");
+        }
+    }
 
     private static string Unescape(string s)
     {

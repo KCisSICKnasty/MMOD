@@ -2406,6 +2406,33 @@ void MainWindowTest::rpgMakerFiles() {
     QVERIFY2(restored.ok, qPrintable(restored.text()));
     QVERIFY(read(game + "/www/data/Actors.json").contains("Hero"));
     QCOMPARE(read(game + "/www/img/pictures/sign.rpgmvp"), gameImage);
+
+    // MZ: the content is next to the .exe, with NW.js and the saves: only the content is dumped, and
+    // playing in between (a save written, another file gone) doesn't stop the edited file going back.
+    const QString mz = dir.filePath(QStringLiteral("MZ"));
+    QVERIFY(write(mz + "/Game.exe", "MZ"));
+    QVERIFY(write(mz + "/nw.dll", "runtime"));
+    QVERIFY(write(mz + "/save/file1.rmmzsave", "old"));
+    QVERIFY(write(mz + "/data/System.json", "{\"encryptionKey\":\"00112233445566778899aabbccddeeff\"}"));
+    QVERIFY(write(mz + "/data/Actors.json", "[null,{\"name\":\"Hero\"}]"));
+    QVERIFY(write(mz + "/data/Map001.json", "{}"));
+    QVERIFY(write(mz + "/js/rmmz_core.js", "// core"));
+    request.game = mz;
+    request.output = dir.filePath(QStringLiteral("MZ dump"));
+    const auto mzDumped = mmod::app::dumpGame(request);
+    QVERIFY2(mzDumped.ok, qPrintable(mzDumped.text()));
+    QCOMPARE(mzDumped.engine, QStringLiteral("RPG Maker MZ"));
+    QVERIFY(!QFileInfo::exists(request.output + "/Files/nw.dll"));
+    QVERIFY(!QFileInfo::exists(request.output + "/Files/save/file1.rmmzsave"));
+    QVERIFY(!QFileInfo::exists(request.output + "/Files/Game.exe"));
+    QVERIFY(write(request.output + "/Text/data/Actors.json", "[null,{\"name\":\"Champion\"}]"));
+    QVERIFY(write(mz + "/save/file1.rmmzsave", "new"));
+    QVERIFY(QFile::remove(mz + "/data/Map001.json"));
+    const auto mzPut = mmod::app::putBackGameFiles(request.output, {}, false);
+    QVERIFY2(mzPut.ok, qPrintable(mzPut.text()));
+    QVERIFY(read(mz + "/data/Actors.json").contains("Champion"));
+    QVERIFY2(mmod::app::restoreGameFiles(mz).ok, "restore");
+    QVERIFY(read(mz + "/data/Actors.json").contains("Hero"));
     qunsetenv("MMOD_GAME_BACKUP_DIR");
 }
 

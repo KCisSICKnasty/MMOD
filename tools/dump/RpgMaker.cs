@@ -55,6 +55,11 @@ internal sealed class RpgMakerGame : GameFiles
         [".rpgmvw"] = ".wav", [".wav_"] = ".wav",
     };
 
+    private static readonly HashSet<string> Content = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "data", "js", "img", "audio", "fonts", "movies", "effects", "css", "icon",
+    };
+
     public static bool IsEncrypted(byte[] bytes) => bytes.Length >= 16 && bytes.AsSpan(0, 16).SequenceEqual(Header);
 
     public static byte[] Decrypt(byte[] bytes, byte[] key)
@@ -110,8 +115,17 @@ internal sealed class RpgMakerGame : GameFiles
     {
         var key = Key(job.Log);
         if (key != null) job.Manifest.Key = Convert.ToHexString(key);
+        // The game's own content only: not its saves (save/) or, for MZ (whose content is next to the
+        // .exe), NW.js and its files.
         var files = Directory.EnumerateFiles(root_, "*", SearchOption.AllDirectories)
                              .Where(f => !Path.GetFileName(f).EndsWith(".mmod-new", StringComparison.OrdinalIgnoreCase))
+                             .Where(f =>
+                             {
+                                 var relative = Path.GetRelativePath(root_, f).Replace('\\', '/');
+                                 var slash = relative.IndexOf('/');
+                                 return slash < 0 ? relative.Equals("index.html", StringComparison.OrdinalIgnoreCase)
+                                                  : Content.Contains(relative[..slash]);
+                             })
                              .ToList();
         var noKey = 0;
         var done = 0;
