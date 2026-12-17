@@ -6,6 +6,7 @@
 #include "cheat_table.hpp"
 #include "debugger_dialog.hpp"
 #include "update_check.hpp"
+#include "updater.hpp"
 #include "player_prefs.hpp"
 #include "save_editor.hpp"
 #include "save_backups.hpp"
@@ -30,6 +31,7 @@
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QDesktopServices>
+#include <QProgressDialog>
 #include <QDir>
 #include <QSizePolicy>
 #include <QPushButton>
@@ -910,13 +912,92 @@ void MainWindow::checkForUpdates(bool interactive) {
                     }
                     QMessageBox box(QMessageBox::Information, tr("Updates"),
                                     tr("MMOD %1 is out (you have %2).").arg(latest, current), QMessageBox::Close, this);
-                    auto* open = box.addButton(tr("Open the release page"), QMessageBox::AcceptRole);
+                    box.setObjectName(QStringLiteral("updateBox"));
+                    auto* install = box.addButton(tr("Download and install"), QMessageBox::AcceptRole);
+                    install->setObjectName(QStringLiteral("updateInstallButton"));
+                    auto* open = box.addButton(tr("Open the release page"), QMessageBox::ActionRole);
+                    open->setObjectName(QStringLiteral("updatePageButton"));
                     box.exec();
                     if (box.clickedButton() == open) QDesktopServices::openUrl(page);
+                    if (box.clickedButton() == install) installUpdate();
                 });
     }
     updateInteractive_ = updateInteractive_ || interactive;
     updateChecker_->check();
+}
+
+void MainWindow::installUpdate() {
+    namespace up = mmod::app::updater;
+    QString error;
+    const auto release = updateChecker_ ? up::parseRelease(updateChecker_->lastRelease(), &error) : std::nullopt;
+    const QUrl page = release && release->page.isValid() ? release->page : QUrl(QStringLiteral("https://github.com/Wverit/MMOD/releases/latest"));
+    auto refuse = [&](const QString& why) {
+        lastUpdateMessage_ = why;
+        log(why);
+        QMessageBox box(QMessageBox::Information, tr("Updates"), why, QMessageBox::Close, this);
+        box.setObjectName(QStringLiteral("updateRefusedBox"));
+        auto* open = box.addButton(tr("Open the release page"), QMessageBox::AcceptRole);
+        box.exec();
+        if (box.clickedButton() == open) QDesktopServices::openUrl(page);
+    };
+    if (!release) return refuse(error.isEmpty() ? tr("Check for updates first.") : error);
+    if (!isNewerVersion(release->version, QStringLiteral(MMOD_VERSION))) return refuse(tr("MMOD %1 is the latest version.").arg(MMOD_VERSION));
+    if (const QString why = up::cannotUpdateIn(QCoreApplication::applicationDirPath()); !why.isEmpty()) return refuse(why);
+
+    const QString folder = QDir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation))
+                               .filePath(QStringLiteral("update/%1-%2").arg(release->version).arg(QDateTime::currentSecsSinceEpoch()));
+    auto* progress = new QProgressDialog(tr("Downloading MMOD %1...").arg(release->version), tr("Cancel"), 0, 0, this);
+    progress->setObjectName(QStringLiteral("updateProgress"));
+    progress->setWindowTitle(tr("Updates"));
+    progress->setMinimumDuration(0);
+    progress->setAutoClose(false);
+    progress->setAutoReset(false);
+    auto* downloader = new up::Downloader(this);
+    connect(downloader, &up::Downloader::progress, progress, [progress](qint64 got, qint64 total) {
+        if (total > 0) progress->setMaximum(static_cast<int>(total / 1024));
+        progress->setValue(static_cast<int>(got / 1024));
+    });
+    connect(progress, &QProgressDialog::canceled, downloader, &up::Downloader::cancel);
+    const QString version = release->version;
+    connect(downloader, &up::Downloader::finished, this, [this, progress, downloader, folder, version](bool ok, const QString& result) {
+        progress->deleteLater();
+        downloader->deleteLater();
+        if (!ok) {
+            QDir(folder).removeRecursively();
+            lastUpdateMessage_ = tr("MMOD wasn't updated: %1").arg(result);
+            log(lastUpdateMessage_);
+            if (result != tr("Stopped.")) QMessageBox::warning(this, tr("Updates"), lastUpdateMessage_);
+            return;
+        }
+        lastUpdateMessage_ = tr("MMOD %1 is downloaded.").arg(version);
+        log(lastUpdateMessage_);
+        QMessageBox box(QMessageBox::Question, tr("Updates"),
+                        tr("MMOD %1 is downloaded, and its SHA-256 matches the one published with the release (so the "
+                           "download isn't damaged). Install it now? MMOD closes (detaching from the game, and stopping "
+                           "frozen values), puts the new version in its folder and starts again. If anything goes wrong, "
+                           "the old version is put back.")
+                            .arg(version),
+                        QMessageBox::NoButton, this);
+        box.setObjectName(QStringLiteral("updateReadyBox"));
+        auto* now = box.addButton(tr("Install and restart"), QMessageBox::AcceptRole);
+        now->setObjectName(QStringLiteral("updateRestartButton"));
+        box.addButton(tr("Not now"), QMessageBox::RejectRole);
+        box.exec();
+        if (box.clickedButton() != now) {
+            QDir(folder).removeRecursively();
+            return;
+        }
+        if (!close()) return;  // e.g. the project wasn't saved and the user said Cancel
+        const QString pid = QString::number(QCoreApplication::applicationPid());
+        if (!QProcess::startDetached(QDir(result).filePath(QStringLiteral("MMOD.exe")),
+                                     {QStringLiteral("--finish-update"), QDir::toNativeSeparators(QCoreApplication::applicationDirPath()), pid, version},
+                                     result)) {
+            QMessageBox::warning(nullptr, tr("Updates"), tr("The new version couldn't be started, so MMOD wasn't updated."));
+            return;
+        }
+        QCoreApplication::quit();
+    });
+    downloader->start(*release, folder);
 }
 
 void MainWindow::buildToolbar() {

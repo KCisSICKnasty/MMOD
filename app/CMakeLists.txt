@@ -83,6 +83,8 @@ qt_add_library(mmod_app STATIC
     value_graph.hpp
     update_check.cpp
     update_check.hpp
+    updater.cpp
+    updater.hpp
     save_container.cpp
     save_container.hpp
     save_editor.cpp

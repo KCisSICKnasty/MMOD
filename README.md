@@ -104,6 +104,12 @@ in [docs/CLI.md](docs/CLI.md).
   your own API key (stored in Windows' Credential Manager), and, only when you ask for it, a
   question to GitHub about which MMOD version is the latest (Help > Check for updates; checking at
   start is off unless you turn it on). That question carries nothing about you or your PC.
+- **Updating:** when a new version is out, **Download and install** in that message downloads it
+  from MMOD's own GitHub release, checks it against the release's SHA-256 list (that shows the
+  download isn't damaged; it doesn't prove who made it, since MMOD isn't code-signed yet), and
+  after you confirm, closes MMOD, puts the new files in its folder and starts it again. If a file
+  can't be replaced, everything is put back as it was. Your projects and settings aren't in
+  MMOD's folder, so they aren't touched. A copy built from source isn't updated this way.
 
 ## Antivirus warnings
 

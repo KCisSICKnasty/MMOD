@@ -43,6 +43,7 @@ void UpdateChecker::check() {
             return;
         }
         const QJsonObject release = QJsonDocument::fromJson(reply->readAll()).object();
+        lastRelease_ = release;
         const QString tag = release.value(QStringLiteral("tag_name")).toString();
         if (tag.isEmpty()) {
             emit finished(false, {}, {}, tr("GitHub's answer didn't say which release is the latest."));

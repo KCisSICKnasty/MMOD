@@ -18,6 +18,7 @@
 #include <QTimer>
 #include <QLineEdit>
 #include <QPlainTextEdit>
+#include <QDateTime>
 #include <QProcess>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -64,6 +65,7 @@
 #include "value_graph.hpp"
 #include "scan_panel.hpp"
 #include "update_check.hpp"
+#include "updater.hpp"
 #include "player_prefs.hpp"
 #include "save_container.hpp"
 #include "save_editor.hpp"
@@ -105,6 +107,7 @@ private slots:
     void modsDialog();
     void unrealTools();
     void updateCheck();
+    void updater();
     void saveEditor();
     void saveEditorValues();
     void rpgMakerSaves();
@@ -1125,6 +1128,107 @@ void MainWindowTest::updateCheck() {
     // A release page anywhere but MMOD's own GitHub isn't offered.
     QVERIFY(!window.lastUpdateMessage().contains(QStringLiteral("evil.example")));
     QVERIFY(window.lastUpdateMessage().contains(QStringLiteral("github.com/Wverit/MMOD")));
+    qunsetenv("MMOD_UPDATE_URL");
+}
+
+// Help > Check for updates > Download and install: only MMOD's own release files, checked against
+// SHA256SUMS.txt; the swap puts every old file back if one can't be replaced.
+void MainWindowTest::updater() {
+    namespace up = mmod::app::updater;
+    auto write = [](const QString& path, const QByteArray& bytes) {
+        QDir().mkpath(QFileInfo(path).absolutePath());
+        QFile f(path);
+        return f.open(QIODevice::WriteOnly) && f.write(bytes) == bytes.size();
+    };
+    auto read = [](const QString& path) {
+        QFile f(path);
+        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+    };
+    QString error;
+
+    // The release's files: only from MMOD's own GitHub downloads.
+    const QString base = QStringLiteral("https://github.com/Wverit/MMOD/releases/download/v9.9.9/");
+    auto release = [&](const QString& zipUrl) {
+        return QJsonObject{{"tag_name", "v9.9.9"},
+                           {"html_url", "https://github.com/Wverit/MMOD/releases/tag/v9.9.9"},
+                           {"assets", QJsonArray{QJsonObject{{"name", "MMOD-9.9.9-win64.zip"}, {"browser_download_url", zipUrl}},
+                                                 QJsonObject{{"name", "SHA256SUMS.txt"}, {"browser_download_url", base + "SHA256SUMS.txt"}}}}};
+    };
+    const auto good = up::parseRelease(release(base + "MMOD-9.9.9-win64.zip"), &error);
+    QVERIFY2(good && good->version == QStringLiteral("9.9.9") && good->zipName == QStringLiteral("MMOD-9.9.9-win64.zip"), qPrintable(error));
+    QVERIFY(!up::parseRelease(release(QStringLiteral("https://evil.example/MMOD-9.9.9-win64.zip")), &error));
+    QVERIFY2(error.contains(QStringLiteral("aren't MMOD's own")), qPrintable(error));
+    QVERIFY(!up::parseRelease(release(QStringLiteral("https://github.com/someone/else/releases/download/v9.9.9/x.zip")), &error));
+    QVERIFY(!up::parseRelease(QJsonObject{{"tag_name", "v9.9.9"}}, &error));
+    QVERIFY(!up::isAllowedDownload(QUrl::fromLocalFile(QStringLiteral("C:/x.zip"))));  // local files only while testing
+    QVERIFY(up::isAllowedRedirect(QUrl(QStringLiteral("https://objects.githubusercontent.com/x"))));
+    QVERIFY(!up::isAllowedRedirect(QUrl(QStringLiteral("http://objects.githubusercontent.com/x"))));
+    QVERIFY(!up::isAllowedRedirect(QUrl(QStringLiteral("https://githubusercontent.com.evil.example/x"))));
+    QCOMPARE(up::checksumFor("abc123  MMOD-9.9.9-win64.zip\r\nfff  other.zip\n", QStringLiteral("MMOD-9.9.9-win64.zip")), QStringLiteral("abc123"));
+    QCOMPARE(up::checksumFor("ABC  *a.zip\n", QStringLiteral("a.zip")), QStringLiteral("abc"));
+    QVERIFY(up::checksumFor("abc  b.zip\n", QStringLiteral("a.zip")).isEmpty());
+
+    // This test runs from a build folder: MMOD built from source doesn't overwrite itself.
+    QVERIFY(up::cannotUpdateIn(QCoreApplication::applicationDirPath()).contains(QStringLiteral("built from source")));
+    QTemporaryDir dir;
+    QVERIFY(up::cannotUpdateIn(dir.path()).isEmpty());
+
+    // The swap.
+    const QString install = dir.filePath(QStringLiteral("install"));
+    const QString staging = dir.filePath(QStringLiteral("staging"));
+    QVERIFY(write(install + "/MMOD.exe", "old exe") && write(install + "/x86/helper.dll", "old dll") && write(install + "/mine.txt", "kept"));
+    QVERIFY(write(staging + "/MMOD.exe", "new exe") && write(staging + "/x86/helper.dll", "new dll") && write(staging + "/docs/new.md", "new"));
+    {
+        // A file that can't be moved (open without sharing): nothing changes.
+        HANDLE locked = CreateFileW(reinterpret_cast<const wchar_t*>(QDir::toNativeSeparators(install + "/x86/helper.dll").utf16()),
+                                    GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+        QVERIFY(locked != INVALID_HANDLE_VALUE);
+        QVERIFY(!up::install(staging, install, &error));
+        CloseHandle(locked);
+        QVERIFY2(error.contains(QStringLiteral("MMOD is as it was")), qPrintable(error));
+        QCOMPARE(read(install + "/MMOD.exe"), QByteArray("old exe"));
+        QCOMPARE(read(install + "/x86/helper.dll"), QByteArray("old dll"));
+        QVERIFY(!QFileInfo::exists(install + "/docs/new.md"));
+        QVERIFY(!QFileInfo::exists(install + "/" + up::kOldFolder));
+    }
+    QVERIFY2(up::install(staging, install, &error), qPrintable(error));
+    QCOMPARE(read(install + "/MMOD.exe"), QByteArray("new exe"));
+    QCOMPARE(read(install + "/x86/helper.dll"), QByteArray("new dll"));
+    QCOMPARE(read(install + "/docs/new.md"), QByteArray("new"));
+    QCOMPARE(read(install + "/mine.txt"), QByteArray("kept"));
+    QCOMPARE(read(install + "/" + up::kOldFolder + "/MMOD.exe"), QByteArray("old exe"));
+    QSettings().setValue(QStringLiteral("updates/installed"), QStringLiteral("9.9.9"));
+    QCOMPARE(up::cleanUpAfterUpdate(install), QStringLiteral("9.9.9"));
+    QVERIFY(!QFileInfo::exists(install + "/" + up::kOldFolder));
+    QVERIFY(up::cleanUpAfterUpdate(install).isEmpty());
+
+    // Downloading (local files stand in for GitHub's), checking and unpacking.
+    const QString packed = dir.filePath(QStringLiteral("pack"));
+    QVERIFY(write(packed + "/MMOD-9.9.9-win64/MMOD.exe", "new exe"));
+    const QString zip = dir.filePath(QStringLiteral("MMOD-9.9.9-win64.zip"));
+    QProcess tar;
+    tar.start(QStringLiteral("C:/Windows/System32/tar.exe"), {QStringLiteral("-a"), QStringLiteral("-cf"), zip, QStringLiteral("-C"), packed,
+                                                              QStringLiteral("MMOD-9.9.9-win64")});
+    QVERIFY(tar.waitForFinished(30000) && tar.exitCode() == 0);
+    qputenv("MMOD_UPDATE_URL", QUrl::fromLocalFile(dir.filePath(QStringLiteral("latest.json"))).toString().toUtf8());
+    auto download = [&](const QByteArray& sums) {
+        QVERIFY(write(dir.filePath(QStringLiteral("SHA256SUMS.txt")), sums));
+        up::Release r;
+        r.version = QStringLiteral("9.9.9");
+        r.zipName = QStringLiteral("MMOD-9.9.9-win64.zip");
+        r.zip = QUrl::fromLocalFile(zip);
+        r.sums = QUrl::fromLocalFile(dir.filePath(QStringLiteral("SHA256SUMS.txt")));
+        up::Downloader d;
+        QSignalSpy done(&d, &up::Downloader::finished);
+        d.start(r, dir.filePath(QStringLiteral("download-%1").arg(QDateTime::currentMSecsSinceEpoch())));
+        QVERIFY(done.wait(30000));
+        error = done.at(0).at(1).toString();
+        QCOMPARE(done.at(0).at(0).toBool(), sums.startsWith(up::sha256Of(zip).toLatin1()));
+    };
+    download(up::sha256Of(zip).toLatin1() + "  MMOD-9.9.9-win64.zip\n");
+    QCOMPARE(read(error + "/MMOD.exe"), QByteArray("new exe"));  // the unpacked folder
+    download("0000  MMOD-9.9.9-win64.zip\n");
+    QVERIFY2(error.contains(QStringLiteral("damaged")), qPrintable(error));
     qunsetenv("MMOD_UPDATE_URL");
 }
 

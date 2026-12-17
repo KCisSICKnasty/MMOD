@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QUrl>
@@ -23,6 +24,8 @@ public:
     // Where to ask. MMOD_UPDATE_URL overrides it (the tests use a local file).
     static QUrl sourceUrl();
     void check();
+    // GitHub's answer about the latest release, from the last check that worked (for the updater).
+    const QJsonObject& lastRelease() const { return lastRelease_; }
 
 signals:
     // ok: the latest version was found (newer or not). page: its release page.
@@ -30,6 +33,7 @@ signals:
 
 private:
     QNetworkAccessManager* network_ = nullptr;
+    QJsonObject lastRelease_;
 };
 
 }  // namespace mmod::app

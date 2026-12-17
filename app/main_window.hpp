@@ -98,6 +98,8 @@ public:
     // Help > Check for updates (interactive: says the result in a message box; else only the
     // log and, for a new version, the status bar).
     void checkForUpdates(bool interactive);
+    // Help > Check for updates > Download and install (see updater.hpp).
+    void installUpdate();
     QString lastUpdateMessage() const { return lastUpdateMessage_; }
     MemoryPanel* memoryPanel() const { return memoryPanel_; }
     DissectPanel* dissectPanel() const { return dissectPanel_; }

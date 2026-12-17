@@ -2,6 +2,11 @@
 
 ## Next
 
+- **Update MMOD from inside it.** Help > Check for updates now offers **Download and install**:
+  the new version comes from MMOD's GitHub release, is checked against the release's SHA-256 list,
+  and replaces MMOD's files after it closes (every old file goes back if one can't be replaced),
+  then MMOD starts again. Nothing downloads without a click. (This first helps from the release
+  after this one: older versions only point to the release page.)
 - **Agent tools for Unity games, more reliable.** `mmod-cli <tool> --input '{...}'` no longer
   crashes. `mono_find_objects` marks objects Unity has destroyed as GONE (and probable leftover
   copies in memory as MAYBE STALE) and lists them last; calls on destroyed ones are refused

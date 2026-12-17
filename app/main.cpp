@@ -8,12 +8,15 @@
 #include "getting_started.hpp"
 #include "main_window.hpp"
 #include "theme.hpp"
+#include "updater.hpp"
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
     QApplication::setOrganizationName(QStringLiteral("MMOD"));
     QApplication::setApplicationName(QStringLiteral("MMOD"));
     QApplication::setApplicationVersion(QStringLiteral(MMOD_VERSION));
+    // The new version, started from its download folder to put itself in place (see updater.hpp).
+    if (mmod::app::updater::isFinishUpdate(QApplication::arguments())) return mmod::app::updater::finishUpdate(QApplication::arguments());
     mmod::app::crash_report::install();
     QApplication::setWindowIcon(QIcon(QStringLiteral(":/mmod-icon.png")));
     mmod::app::applyTheme(QSettings().value("ui/theme", mmod::app::defaultThemeId()).toString());
@@ -29,6 +32,9 @@ int main(int argc, char* argv[]) {
     if (const QStringList crashed = mmod::app::crash_report::newReports(); !crashed.isEmpty()) {
         window.log(QObject::tr("MMOD closed unexpectedly last time. A crash report was saved in %1 (attach the .txt and .dmp "
                                "files to a bug report; nothing was sent anywhere).").arg(mmod::app::crash_report::folder()));
+    }
+    if (const QString updated = mmod::app::updater::cleanUpAfterUpdate(QApplication::applicationDirPath()); !updated.isEmpty()) {
+        window.log(QObject::tr("MMOD was updated to %1.").arg(updated));
     }
     if (mmod::app::GettingStartedDialog::showAtStartup()) window.showGettingStarted();
 
