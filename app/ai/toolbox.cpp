@@ -99,7 +99,7 @@ CallPair callPair(mmod::mono::Client& client, const QString& target, const QStri
         given.chop(given.endsWith(')') ? 1 : 0);
         name = name.left(open);
     }
-    if (name.startsWith("get_") && args.isEmpty()) {
+    if ((name.startsWith("get_") && args.isEmpty()) || (name.size() > 3 && name.startsWith("Get") && name.at(3).isUpper())) {
         out.getterOnly = true;
         return out;
     }

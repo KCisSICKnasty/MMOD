@@ -1233,6 +1233,13 @@ void CliTest::unityGame() {
              "on=mono:Game.GameManager.instance.player"});
     QVERIFY2(r.exit == 0, qPrintable(r.out + r.err));
     QVERIFY(cli({"read_value", "mono:Game.GameManager.instance.player.health"}).out.contains("= 90"));
+    // On an object as mono_find_objects writes it (mono:object:<hex>).
+    {
+        const auto found = QRegularExpression("(mono:object:[0-9A-F]+)").match(cli({"mono_find_objects", "PlayerStats"}).out);
+        QVERIFY(found.hasMatch());
+        r = cli({"mono_call", "Game.PlayerStats:TakeDamage", "Testing a call on a found object", "arguments=0", "on=" + found.captured(1)});
+        QVERIFY2(r.exit == 0 && r.out.contains("ran on the game's main thread"), qPrintable(r.out + r.err));
+    }
     r = cli({"mono_call", "Game.PlayerStats:TakeDamage", "Testing a call", "arguments=-10"});
     QVERIFY2(r.exit == 1 && r.err.contains("belongs to an object"), qPrintable(r.out + r.err));
     // Changes switched off: refused.

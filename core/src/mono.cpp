@@ -1436,6 +1436,8 @@ std::optional<std::string> Client::call_on(const Process& process, std::string_v
     while (!self.empty() && std::isspace(static_cast<unsigned char>(self.back()))) self.pop_back();
     if (self.empty()) return fail("Say which object to call it on.");
     if (self.find_first_of("\t\r\n") != std::string::npos) return fail("The object can't contain tabs or line breaks.");
+    // An object as MMOD writes it (mono:object:<hex>, no field after it): the object itself.
+    if (is_path(self) && is_object_path(self) && path_body(self).find('.') == std::string::npos) self = path_body(self);
     if (is_path(self)) {
         // The field that holds the object: its value now.
         std::string why;
