@@ -2713,7 +2713,7 @@ std::variant<ToolResult, Change> Toolbox::prepare(const ToolCall& call) {
             if (state == mmod::mono::Client::UnityState::MaybeStale) staleWarning = true;
         }
         const CallPair pair = callPair(*client, change.target, change.arguments);
-        change.currentText = pair.getterOnly ? QStringLiteral("a getter, which should only read a value")
+        change.currentText = pair.getterOnly ? QStringLiteral("named like a getter, so it should only read a value")
                              : pair.getter.isEmpty() ? QStringLiteral("undo can't take this back")
                                                      : QStringLiteral("undo sets the value back");
         if (staleWarning) change.currentText += QStringLiteral("; careful: the object may be a stale copy in memory");
@@ -3298,7 +3298,7 @@ ToolResult Toolbox::apply(const Change& change) {
         if (!result) return {"The call didn't work: " + QString::fromStdString(error), true};
         if (!object.empty()) *result += " (" + object + ")";  // to call on or pass next
         QString after = QStringLiteral("undo can't take it back");
-        if (pair.getterOnly) after = QStringLiteral("a getter: nothing to undo");
+        if (pair.getterOnly) after = QStringLiteral("named like a getter, so there should be nothing to undo");
         if (old) {
             UndoEntry entry;
             entry.label = change.target;

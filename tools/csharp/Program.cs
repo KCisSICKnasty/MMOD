@@ -57,11 +57,13 @@ internal static class Program
             var methods = type.Methods.Where(m => m.Name == args[3]).Select(m => m.MetadataToken).ToList();
             // A property's code, asked for by the property's name (Name) or an accessor's (get_Name,
             // set_Name: Methods leaves accessors out); events' add_/remove_ the same way.
+            // The whole property (or event) is decompiled, so its declaration comes with the code.
             methods.AddRange(type.Properties
-                                 .SelectMany(p => new[] { p.Getter, p.Setter }.Select(a => (p.Name, a)))
-                                 .Concat(type.Events.SelectMany(e => new[] { e.AddAccessor, e.RemoveAccessor }.Select(a => (e.Name, a))))
-                                 .Where(x => x.a != null && (x.Name == args[3] || x.a.Name == args[3]))
-                                 .Select(x => x.a!.MetadataToken));
+                                 .Where(p => p.Name == args[3] || p.Getter?.Name == args[3] || p.Setter?.Name == args[3])
+                                 .Select(p => p.MetadataToken)
+                                 .Concat(type.Events
+                                             .Where(e => e.Name == args[3] || e.AddAccessor?.Name == args[3] || e.RemoveAccessor?.Name == args[3])
+                                             .Select(e => e.MetadataToken)));
             methods = methods.Distinct().ToList();
             if (methods.Count == 0)
             {
