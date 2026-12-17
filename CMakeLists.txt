@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 
-project(MMOD VERSION 1.8.0 DESCRIPTION "Game modding and runtime-analysis tool" LANGUAGES CXX)
+project(MMOD VERSION 1.9.0 DESCRIPTION "Game modding and runtime-analysis tool" LANGUAGES CXX)
 include(cmake/version.cmake)  # mmod_version_info(): version details in the programs
 
 # Only the parts of MMOD that go into 32-bit games, built 32-bit (cmake/x86.cmake builds them this

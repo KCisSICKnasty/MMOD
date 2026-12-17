@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 1.9.0 (2026-12-17)
 
 - **Update MMOD from inside it.** Help > Check for updates now offers **Download and install**:
   the new version comes from MMOD's GitHub release, is checked against the release's SHA-256 list,
