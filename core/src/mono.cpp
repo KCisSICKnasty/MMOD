@@ -1689,20 +1689,20 @@ std::string classNameFromObject(std::string name) {
 
 }  // namespace
 
-std::optional<bool> Client::unity_alive(const Process& process, Address object) {
+Client::UnityState Client::unity_state(const Process& process, Address object) {
     const auto unityObject = find("UnityEngine.Object");
-    if (!unityObject) return std::nullopt;
+    if (!unityObject) return UnityState::NotUnity;
     const auto klass = object_class(object);
-    if (!klass) return false;  // not even a C# object any more
+    if (!klass) return UnityState::NotAnObject;
     bool isUnity = false;
     for (Address c = klass->handle; c && !isUnity;) {
         if (c == unityObject->handle) isUnity = true;
         const auto info = describe(c);
         c = info ? info->parent : 0;
     }
-    if (!isUnity) return std::nullopt;
+    if (!isUnity) return UnityState::NotUnity;
     const auto cached = field(*unityObject, "m_CachedPtr");
-    if (!cached) return std::nullopt;
+    if (!cached) return UnityState::NotUnity;
     auto native = [&](Address o) { return process.read_pointer(o + cached->offset).value_or(0); };
     // A live native object points back to its C# object (directly, or through one pointer: a GC handle).
     auto pointsBack = [&](Address o) {
@@ -1715,7 +1715,7 @@ std::optional<bool> Client::unity_alive(const Process& process, Address object) 
         }
         return false;
     };
-    if (native(object) < 0x10000) return false;  // destroyed: Unity cleared it
+    if (native(object) < 0x10000) return UnityState::Destroyed;  // Unity cleared it
     if (backPointers_ == 0) {
         // Not every Unity version keeps a pointer back (older ones keep only a handle number):
         // checked once on the engine's own Transforms and Cameras, which are live.
@@ -1730,8 +1730,8 @@ std::optional<bool> Client::unity_alive(const Process& process, Address object) 
             if (backPointers_ == 1) break;
         }
     }
-    if (backPointers_ != 1) return std::nullopt;  // has a native object; can't tell more
-    return pointsBack(object);
+    if (backPointers_ != 1) return UnityState::Alive;  // has a native object; nothing tells more
+    return pointsBack(object) ? UnityState::Alive : UnityState::MaybeStale;
 }
 
 std::vector<std::string> Client::game_object_names(const Process& process, const std::vector<Address>& objects) {

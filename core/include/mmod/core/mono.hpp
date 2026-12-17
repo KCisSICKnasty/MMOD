@@ -394,11 +394,13 @@ public:
     // a few engine components (Camera, Light, ...): only a layout that holds for several kinds of
     // component is used.
     std::vector<std::string> game_object_names(const Process& process, const std::vector<Address>& objects);
-    // Unity: whether a C# object of a UnityEngine.Object class (a component, material, ...) is
-    // still a live one: its native object (m_CachedPtr) is there and points back to it. false for
-    // one Unity destroyed (m_CachedPtr cleared) or a stale copy left in memory; nullopt when it
-    // isn't a UnityEngine.Object (then nothing tells).
-    std::optional<bool> unity_alive(const Process& process, Address object);
+    // Unity: what's known about a C# object of a UnityEngine.Object class (a component, material,
+    // ...). Destroyed is Unity's own test (m_CachedPtr cleared: calls on it fail). MaybeStale: its
+    // native object doesn't point back to it, which live ones do in this Unity (checked on its
+    // Transforms and Cameras), so it's probably a stale copy left in memory. NotUnity: not a
+    // UnityEngine.Object (nothing tells); NotAnObject: no C# object there at all.
+    enum class UnityState { NotUnity, Alive, Destroyed, MaybeStale, NotAnObject };
+    UnityState unity_state(const Process& process, Address object);
 
     // Which names get stand-ins. ascii_gibberish is decided when connecting, from the game's own
     // classes (ascii_obfuscated); other_alphabets is on unless switched off for a game whose

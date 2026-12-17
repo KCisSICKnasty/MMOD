@@ -3,8 +3,9 @@
 ## Next
 
 - **Agent tools for Unity games, more reliable.** `mmod-cli <tool> --input '{...}'` no longer
-  crashes. `mono_find_objects` marks objects Unity has destroyed (or stale copies in memory) as
-  GONE and lists them last, and calls on them are refused instead of failing. A call that crashes
+  crashes. `mono_find_objects` marks objects Unity has destroyed as GONE (and probable leftover
+  copies in memory as MAYBE STALE) and lists them last; calls on destroyed ones are refused
+  instead of failing. A call that crashes
   inside the game now says so. `csharp_source` finds property getters (`get_X`). `unity_scene`
   takes an object's name as well as its ID. Struct fields (Colors, Vectors) show their numbers.
   Running a setter with `mono_call` (`set_X`, or `SetX` with a matching `GetX`, such as

@@ -333,7 +333,7 @@ std::string run(Runtime& r, void* method, void* klass, const std::string& selfTe
     const std::string text = r.toText(result, &threw);
     void* resultClass = r.classOf(result);
     const std::string kind = resultClass ? r.className(resultClass) : std::string("object");
-    std::string reply = threw ? "ok a " + kind + " (its ToString() failed; for a Unity object that usually means it was destroyed)"
+    std::string reply = threw ? "ok a " + kind + " (its ToString() threw an exception, as a destroyed Unity object's does)"
                               : "ok " + text;
     // After a \x1F, taken off the text by the client: an object (not a number or struct) as
     // "object:<hex>", to call on or pass next; a number or struct of numbers as "value:<as an

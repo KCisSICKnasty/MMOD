@@ -1032,7 +1032,7 @@ bool Toolbox::runsInBackground(const QString& name) {
            name == QLatin1String("watch_changes") || name == QLatin1String("pointer_scan") ||
            name == QLatin1String("pointer_rescan") || name == QLatin1String("dump_game") ||
            name == QLatin1String("unreal_save_usmap") || name == QLatin1String("unreal_spawn_classes") ||
-           name == QLatin1String("mono_outline_classes") || (isFileTool(name) && name != QLatin1String("file_name_function"));
+           name == QLatin1String("mono_outline_classes") || name == QLatin1String("unity_material") || (isFileTool(name) && name != QLatin1String("file_name_function"));
 }
 
 void Toolbox::setProcess(mmod::Process* process, const mmod::ModuleMap& modules) {
@@ -2695,20 +2695,28 @@ std::variant<ToolResult, Change> Toolbox::prepare(const ToolCall& call) {
         change.on = call.input.value("on").toString().trimmed();
         change.reason = call.input.value("reason").toString().trimmed();
         // An object that's gone would make the call fail (or crash inside the game): said now.
+        bool staleWarning = false;
         QString hex = change.on;
         if (hex.startsWith(QString::fromStdString(client->prefix()))) hex = hex.mid(static_cast<int>(client->prefix().size()));
         if (hex.startsWith("object:")) {
             bool ok = false;
             const mmod::Address object = hex.mid(7).toULongLong(&ok, 16);
-            if (ok && client->unity_alive(*process_, object) == false) {
-                return ToolResult{change.on + " is gone: Unity has destroyed it (or it's a stale copy in memory), so a call on it "
-                                              "fails. Find a live one with mono_find_objects or unity_scene.",
+            const auto state = ok ? client->unity_state(*process_, object) : mmod::mono::Client::UnityState::NotUnity;
+            if (state == mmod::mono::Client::UnityState::Destroyed) {
+                return ToolResult{change.on + " is gone: Unity has destroyed it, so a call on it fails. Find a live one with "
+                                              "mono_find_objects or unity_scene.",
                                   true};
             }
+            if (state == mmod::mono::Client::UnityState::NotAnObject) {
+                return ToolResult{"There's no C# object at " + change.on + " (any more?). Find one with mono_find_objects.", true};
+            }
+            if (state == mmod::mono::Client::UnityState::MaybeStale) staleWarning = true;
         }
         const CallPair pair = callPair(*client, change.target, change.arguments);
-        change.currentText = pair.getterOnly ? QStringLiteral("it reads a value") : pair.getter.isEmpty() ? QString()
-                                                                                                         : QStringLiteral("undo sets the value back");
+        change.currentText = pair.getterOnly ? QStringLiteral("a getter, which should only read a value")
+                             : pair.getter.isEmpty() ? QStringLiteral("undo can't take this back")
+                                                     : QStringLiteral("undo sets the value back");
+        if (staleWarning) change.currentText += QStringLiteral("; careful: the object may be a stale copy in memory");
         return change;
     }
     if (call.name == "run_lua") {
@@ -3290,7 +3298,7 @@ ToolResult Toolbox::apply(const Change& change) {
         if (!result) return {"The call didn't work: " + QString::fromStdString(error), true};
         if (!object.empty()) *result += " (" + object + ")";  // to call on or pass next
         QString after = QStringLiteral("undo can't take it back");
-        if (pair.getterOnly) after = QStringLiteral("it only reads, so there's nothing to undo");
+        if (pair.getterOnly) after = QStringLiteral("a getter: nothing to undo");
         if (old) {
             UndoEntry entry;
             entry.label = change.target;
@@ -3560,9 +3568,14 @@ ToolResult Toolbox::monoDescribe(const QJsonObject& input) const {
             if (!klass) return {"MMOD couldn't tell what class " + target + " is.", true};
         }
         lines << QStringLiteral("%1: %2 at %3").arg(target, QString::fromStdString(klass->full_name), formatAddress(*base));
-        if (!inlineStruct && client->unity_alive(*process_, *base) == false) {
-            lines << "  GONE: Unity has destroyed this object (or it's a stale copy in memory): these values are leftovers, "
-                     "and calls on it fail.";
+        if (!inlineStruct) {
+            const auto state = client->unity_state(*process_, *base);
+            if (state == mmod::mono::Client::UnityState::Destroyed) {
+                lines << "  GONE: Unity has destroyed this object: these values are leftovers, and calls on it fail.";
+            } else if (state == mmod::mono::Client::UnityState::MaybeStale) {
+                lines << "  MAYBE STALE: Unity's side of this object doesn't lead back to it, so it's probably a leftover "
+                         "copy in memory; check its values look sensible.";
+            }
         }
         const QString prefix = objectRoot ? target : target;
         for (const auto& f : client->all_fields(*klass)) {
@@ -3682,26 +3695,29 @@ ToolResult Toolbox::monoFindObjects(const QJsonObject& input) const {
     std::vector<mmod::Address> shown(objects.begin(), objects.begin() + static_cast<std::ptrdiff_t>(std::min(objects.size(), max)));
     // Unity objects that are gone (destroyed, or a stale copy the garbage collector hasn't
     // cleared yet) are still found in memory: they're marked, and listed after the live ones.
-    std::vector<std::optional<bool>> alive;
-    for (const auto o : shown) alive.push_back(client->unity_alive(*process_, o));
+    using State = mmod::mono::Client::UnityState;
+    std::vector<State> alive;
+    for (const auto o : shown) alive.push_back(client->unity_state(*process_, o));
+    auto rank = [&](std::size_t i) { return alive[i] == State::Destroyed || alive[i] == State::NotAnObject ? 2 : alive[i] == State::MaybeStale ? 1 : 0; };
     std::vector<std::size_t> order(shown.size());
     for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
-    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-        return alive[a].value_or(true) && !alive[b].value_or(true);
-    });
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) { return rank(a) < rank(b); });
     const auto onObjects = component ? client->game_object_names(*process_, shown) : std::vector<std::string>(shown.size());
     int gone = 0;
     for (const std::size_t i : order) {
         QString note = onObjects[i].empty() ? QString() : QStringLiteral("  (on game object \"%1\")").arg(QString::fromStdString(onObjects[i]));
-        if (alive[i] == false) {
-            note += QStringLiteral("  GONE: destroyed or a stale copy; its values are leftovers and calls on it fail");
+        if (alive[i] == State::Destroyed || alive[i] == State::NotAnObject) {
+            note += QStringLiteral("  GONE: Unity destroyed it; its values are leftovers and calls on it fail");
+            ++gone;
+        } else if (alive[i] == State::MaybeStale) {
+            note += QStringLiteral("  MAYBE STALE: probably a leftover copy in memory (Unity's side doesn't lead back to it)");
             ++gone;
         }
         lines << QStringLiteral("  %1object:%2%3")
                      .arg(QString::fromStdString(client->prefix()), QString::number(shown[i], 16).toUpper(), note);
     }
-    if (gone) lines << QStringLiteral("%1 of these are gone (Unity no longer has them); use the others.").arg(gone);
-    if (std::none_of(alive.begin(), alive.end(), [](const auto& a) { return a.has_value(); })) {
+    if (gone) lines << QStringLiteral("%1 of these are gone or probably leftovers; prefer the others.").arg(gone);
+    if (std::all_of(alive.begin(), alive.end(), [](State a) { return a == State::NotUnity; })) {
         lines << "Found by searching memory: an object the game let go of can show until the garbage collector clears it, "
                  "so check values look sensible.";
     }
