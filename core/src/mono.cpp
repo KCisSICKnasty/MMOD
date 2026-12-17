@@ -1390,20 +1390,27 @@ std::optional<Method> Client::method(const ClassInfo& klass, std::string_view na
 }
 
 namespace {
-// A call's reply: the text, with "\x1Fobject:<hex>" (an object it returned) taken off into *object.
-std::optional<std::string> splitObject(std::optional<std::string> reply, std::string* object) {
+// A call's reply: the text, with "\x1Fobject:<hex>" (an object it returned) taken off into *object,
+// or "\x1Fvalue:<text>" (a number or struct, written as an argument) into *value.
+std::optional<std::string> splitObject(std::optional<std::string> reply, std::string* object, std::string* value = nullptr) {
     if (object) object->clear();
+    if (value) value->clear();
     if (!reply) return reply;
     const std::size_t mark = reply->find('\x1F');
     if (mark == std::string::npos) return reply;
-    if (object) *object = reply->substr(mark + 1);
+    const std::string tail = reply->substr(mark + 1);
+    if (tail.starts_with("value:")) {
+        if (value) *value = tail.substr(6);
+    } else if (object) {
+        *object = tail;
+    }
     reply->resize(mark);
     return reply;
 }
 }  // namespace
 
 std::optional<std::string> Client::call(std::string_view method, const std::vector<std::string>& arguments,
-                                        std::string* error, std::string* object) {
+                                        std::string* error, std::string* object, std::string* value) {
     auto fail = [&](const std::string& why) -> std::optional<std::string> {
         if (error) *error = why;
         return std::nullopt;
@@ -1415,12 +1422,12 @@ std::optional<std::string> Client::call(std::string_view method, const std::vect
         if (!plain(a)) return fail("Arguments can't contain tabs or line breaks.");
         request += "\t" + a;
     }
-    return splitObject(ask(request, error), object);
+    return splitObject(ask(request, error), object, value);
 }
 
 std::optional<std::string> Client::call_on(const Process& process, std::string_view on, std::string_view method,
                                            const std::vector<std::string>& arguments, std::string* error,
-                                           std::string* returned) {
+                                           std::string* returned, std::string* value) {
     auto fail = [&](const std::string& why) -> std::optional<std::string> {
         if (error) *error = why;
         return std::nullopt;
@@ -1461,7 +1468,7 @@ std::optional<std::string> Client::call_on(const Process& process, std::string_v
         if (!plain(a)) return fail("Arguments can't contain tabs or line breaks.");
         request += "\t" + a;
     }
-    return splitObject(ask(request, error), returned);
+    return splitObject(ask(request, error), returned, value);
 }
 
 std::optional<Address> Client::compile(Address method, std::string* error) {
@@ -1681,6 +1688,51 @@ std::string classNameFromObject(std::string name) {
 }
 
 }  // namespace
+
+std::optional<bool> Client::unity_alive(const Process& process, Address object) {
+    const auto unityObject = find("UnityEngine.Object");
+    if (!unityObject) return std::nullopt;
+    const auto klass = object_class(object);
+    if (!klass) return false;  // not even a C# object any more
+    bool isUnity = false;
+    for (Address c = klass->handle; c && !isUnity;) {
+        if (c == unityObject->handle) isUnity = true;
+        const auto info = describe(c);
+        c = info ? info->parent : 0;
+    }
+    if (!isUnity) return std::nullopt;
+    const auto cached = field(*unityObject, "m_CachedPtr");
+    if (!cached) return std::nullopt;
+    auto native = [&](Address o) { return process.read_pointer(o + cached->offset).value_or(0); };
+    // A live native object points back to its C# object (directly, or through one pointer: a GC handle).
+    auto pointsBack = [&](Address o) {
+        const Address n = native(o);
+        if (n < 0x10000) return false;
+        const int step = static_cast<int>(process.pointer_size());
+        for (int off = step; off <= 0x40; off += step) {
+            const Address p = process.read_pointer(n + off).value_or(0);
+            if (p == o || (p > 0x10000 && process.read_pointer(p).value_or(0) == o)) return true;
+        }
+        return false;
+    };
+    if (native(object) < 0x10000) return false;  // destroyed: Unity cleared it
+    if (backPointers_ == 0) {
+        // Not every Unity version keeps a pointer back (older ones keep only a handle number):
+        // checked once on the engine's own Transforms and Cameras, which are live.
+        backPointers_ = 2;
+        for (const char* engine : {"UnityEngine.Transform", "UnityEngine.Camera"}) {
+            const auto c = find(engine);
+            if (!c) continue;
+            const auto fields = all_fields(*c);
+            for (const Address o : find_instances(process, *c, 8, &fields)) {
+                if (pointsBack(o)) backPointers_ = 1;
+            }
+            if (backPointers_ == 1) break;
+        }
+    }
+    if (backPointers_ != 1) return std::nullopt;  // has a native object; can't tell more
+    return pointsBack(object);
+}
 
 std::vector<std::string> Client::game_object_names(const Process& process, const std::vector<Address>& objects) {
     std::vector<std::string> names(objects.size());

@@ -171,6 +171,36 @@ bool readStruct(Runtime& r, void* klass, const std::string& arg, std::uint8_t* o
     return true;
 }
 
+// A returned number, enum or struct of numbers written as an argument takes it ("2.5", "true",
+// "3" for an enum, "1,0,0,1" for a Color), so it can be given back (undo); "" for other structs.
+std::string argumentForm(Runtime& r, void* boxed, void* klass) {
+    std::vector<std::pair<int, std::size_t>> fields;
+    if (!r.structFields(klass, &fields) || fields.empty()) return {};
+    const auto* data = static_cast<const std::uint8_t*>(r.unbox(boxed));
+    if (!data) return {};
+    std::string out;
+    for (const auto& [code, offset] : fields) {
+        const std::uint8_t* p = data + offset;
+        char text[40];
+        switch (code) {
+        case kTypeBool: std::snprintf(text, sizeof text, "%s", *p ? "true" : "false"); break;
+        case kTypeI1: std::snprintf(text, sizeof text, "%d", static_cast<int>(*reinterpret_cast<const std::int8_t*>(p))); break;
+        case kTypeU1: std::snprintf(text, sizeof text, "%u", static_cast<unsigned>(*p)); break;
+        case kTypeI2: std::snprintf(text, sizeof text, "%d", static_cast<int>(*reinterpret_cast<const std::int16_t*>(p))); break;
+        case kTypeU2: case kTypeChar: std::snprintf(text, sizeof text, "%u", static_cast<unsigned>(*reinterpret_cast<const std::uint16_t*>(p))); break;
+        case kTypeI4: std::snprintf(text, sizeof text, "%d", *reinterpret_cast<const std::int32_t*>(p)); break;
+        case kTypeU4: std::snprintf(text, sizeof text, "%u", *reinterpret_cast<const std::uint32_t*>(p)); break;
+        case kTypeI8: std::snprintf(text, sizeof text, "%lld", static_cast<long long>(*reinterpret_cast<const std::int64_t*>(p))); break;
+        case kTypeU8: std::snprintf(text, sizeof text, "%llu", static_cast<unsigned long long>(*reinterpret_cast<const std::uint64_t*>(p))); break;
+        case kTypeR4: std::snprintf(text, sizeof text, "%.9g", static_cast<double>(*reinterpret_cast<const float*>(p))); break;
+        case kTypeR8: std::snprintf(text, sizeof text, "%.17g", *reinterpret_cast<const double*>(p)); break;
+        default: return {};
+        }
+        out += (out.empty() ? "" : ",") + std::string(text);
+    }
+    return out;
+}
+
 }  // namespace
 
 void* objectAt(Runtime& runtime, const std::string& text, void* klass, std::string* error) {
@@ -301,13 +331,19 @@ std::string run(Runtime& r, void* method, void* klass, const std::string& selfTe
     if (!result) return "ok null";
     bool threw = false;
     const std::string text = r.toText(result, &threw);
-    std::string reply = threw ? "ok (it returned something that can't be shown as text)" : "ok " + text;
-    // An object (not a number or struct): where it is, after a \x1F, so it can be called on next
-    // ("object:<hex>"). The client takes it off the text.
-    if (void* klass = r.classOf(result); klass && !r.isValueType(klass) && r.className(klass) != "String") {
+    void* resultClass = r.classOf(result);
+    const std::string kind = resultClass ? r.className(resultClass) : std::string("object");
+    std::string reply = threw ? "ok a " + kind + " (its ToString() failed; for a Unity object that usually means it was destroyed)"
+                              : "ok " + text;
+    // After a \x1F, taken off the text by the client: an object (not a number or struct) as
+    // "object:<hex>", to call on or pass next; a number or struct of numbers as "value:<as an
+    // argument>" (e.g. to give it back for undo).
+    if (resultClass && !r.isValueType(resultClass) && kind != "String") {
         char where[40];
         std::snprintf(where, sizeof where, "\x1Fobject:%llX", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(result)));
         reply += where;
+    } else if (resultClass && r.isValueType(resultClass)) {
+        if (const std::string value = argumentForm(r, result, resultClass); !value.empty()) reply += "\x1Fvalue:" + value;
     }
     return reply;
 }

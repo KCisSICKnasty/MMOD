@@ -152,11 +152,15 @@ private:
         mmod::Address spawned = 0;                            // an actor placed with unreal_spawn: undo removes it
         std::optional<std::int32_t> unitySpawned;             // a copy placed with unity_spawn: undo takes it out
         std::uint8_t bitMask = 0;  // a true/false's bits: undo puts back only those
+        QString callMethod;        // a setter run with mono_call: undo runs it again with the old value
+        QString callOn;
+        QStringList callArguments;
     };
 
     std::optional<Target> resolveTarget(const QJsonObject& input, QString* error) const;
     ToolResult pointerScan(const QJsonObject& input, bool rescan);
     ToolResult unityScene(const QJsonObject& input);
+    ToolResult unityMaterial(const QJsonObject& input);
     ToolResult unrealFunctions(const QJsonObject& input);
     std::variant<ToolResult, Change> exportTrainer(const QJsonObject& input);
     std::vector<mmod::PointerPath> pointerResults_;  // the last pointer scan's chains (pointer_rescan narrows them)

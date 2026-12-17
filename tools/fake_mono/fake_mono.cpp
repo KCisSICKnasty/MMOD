@@ -161,6 +161,8 @@ void* mSetActive(void* self, void** params, void**);
 void* mChildCount(void* self, void**, void**);
 void* mChild(void* self, void** params, void** exception);
 void* mOwner(void* self, void**, void**);
+void* mSelf(void* self, void**, void**);
+void* mFindAll(void*, void** params, void**);
 void* mPosition(void* self, void**, void**);
 void* mSetPosition(void* self, void** params, void**);
 
@@ -241,6 +243,8 @@ void* callThreadId(void*, void**, void**);
 void* callAddGold(void*, void** params, void**);
 void* callHeal(void*, void** params, void** exception);
 void* callGreet(void*, void** params, void**);
+void* callGetLevel(void*, void**, void**);
+void* callSetLevel(void*, void** params, void**);
 void* callPlayer(void*, void**, void**);
 void* callFail(void*, void**, void** exception);
 void* callTakeDamage(void* self, void** params, void**);
@@ -276,6 +280,7 @@ struct World {
     Class sceneStruct{"UnityEngine.SceneManagement", "Scene", &corlib, 0x0200000A, nullptr, nullptr, kHeader + 4, true, nullptr, {}, {}};
     Class sceneManager{"UnityEngine.SceneManagement", "SceneManager", &corlib, 0x0200000B, &object, nullptr, kHeader, false, nullptr, {}, {}};
     Class array{"System", "Array", &corlib, 0x0200000C, &object, nullptr, kHeader, false, nullptr, {}, {}};
+    Class resources{"UnityEngine", "Resources", &corlib, 0x0200000D, &object, nullptr, kHeader, false, nullptr, {}, {}};
     Class unusedGameObject{"UnityEngine", "GameObject", &unused, 0x02000002, &object, nullptr, sizeof(MonoGameObject), false, nullptr, {}, {}};
     std::vector<MonoGameObject*> sceneObjects;
     std::vector<MonoTransform*> sceneRoots;
@@ -305,11 +310,12 @@ struct World {
         gameFile = gameFile.substr(0, gameFile.find_last_of('\\') + 1) + "Assembly-CSharp.dll";
         game.file = gameFile.c_str();
         for (Class* c : {&object, &string, &player, &inventory, &manager, &difficulty, &settings, &obf, &int32_box, &vec2,
-                         &uobject, &gameObject, &component, &transform, &vector3, &sceneStruct, &sceneManager, &array,
+                         &uobject, &gameObject, &component, &transform, &vector3, &sceneStruct, &sceneManager, &array, &resources,
                          &unusedGameObject}) {
             c->vtable = {c, c->statics};
             c->type = {c->value_type ? 0x11 : 0x12, nullptr, c};
         }
+        int32_box.type.code = 0x08;  // System.Int32's own type is I4, as in Mono
         unusedGameObject.type.name = "UnityEngine.GameObject";
         unused.classes = {&unusedGameObject};
         game.assemblyRefs = {"mscorlib"};
@@ -327,7 +333,7 @@ struct World {
         string.type.name = "System.String";
         corlib.classes = {&object, &string, &int32_box};
         {
-            for (Class* c : {&uobject, &gameObject, &component, &transform, &vector3, &sceneStruct, &sceneManager, &array}) {
+            for (Class* c : {&uobject, &gameObject, &component, &transform, &vector3, &sceneStruct, &sceneManager, &array, &resources}) {
                 corlib.classes.push_back(c);
             }
             uobject.type.name = "UnityEngine.Object";
@@ -348,6 +354,8 @@ struct World {
             m(uobject, "GetInstanceID", "", 0x86, {}, &int32, &mId);
             m(uobject, "get_name", "", 0x86, {}, &text, &mName);
             m(gameObject, "get_transform", "", 0x86, {}, &transform.type, &mTransform);
+            m(gameObject, "get_gameObject", "", 0x86, {}, &gameObject.type, &mSelf);
+            m(resources, "FindObjectsOfTypeAll", "System.Type", 0x96, {&uobject.type}, &array.type, &mFindAll);
             m(gameObject, "get_activeSelf", "", 0x86, {}, &boolean, &mActive);
             m(gameObject, "SetActive", "bool", 0x86, {&boolean}, &nothing, &mSetActive);
             m(component, "get_gameObject", "", 0x86, {}, &gameObject.type, &mOwner);
@@ -400,6 +408,9 @@ struct World {
         manager.methods.push_back({"Greet", "string", "name", 0x96, 1, &text, &manager, nullptr, {&text}, &callGreet});
         manager.methods.push_back({"Fail", "", nullptr, 0x96, 0, &nothing, &manager, nullptr, {}, &callFail});
         manager.methods.push_back({"Player", "", nullptr, 0x96, 0, &player.type, &manager, nullptr, {}, &callPlayer});
+        // A setter with its getter (undo reads the value first and sets it back).
+        manager.methods.push_back({"GetLevel", "", nullptr, 0x96, 0, &int32, &manager, nullptr, {}, &callGetLevel});
+        manager.methods.push_back({"SetLevel", "int", "level", 0x96, 1, &nothing, &manager, nullptr, {&int32}, &callSetLevel});
         difficulty.fields = {{"value__", &int32, kHeader, 0x606}};
         settings.fields = {{"volume", &single, kHeader, 0x06}};
         obf.fields = {{OBF_INSTANCE, &obf.type, 0x00, 0x16}, {OBF_VALUE, &single, O(ObfObject, value), 0x06},
@@ -497,6 +508,19 @@ void* mChild(void* self, void** params, void** exception) {
     return (*t->children)[static_cast<std::size_t>(i)];
 }
 void* mOwner(void* self, void**, void**) { return static_cast<MonoTransform*>(self)->owner; }
+void* mSelf(void* self, void**, void**) { return self; }
+// Resources.FindObjectsOfTypeAll(Type): the scene's game objects (the only Unity objects here).
+void* mFindAll(void*, void** params, void**) {
+    auto* a = new MonoArray{&world().array.vtable, nullptr, nullptr, 0, {}};
+    const auto* type = static_cast<const Type*>(params[0]);
+    const Class* wanted = type ? type->klass : nullptr;
+    if (wanted == &world().gameObject || wanted == &world().uobject) {
+        for (auto* go : world().sceneObjects) {
+            if (a->length < 16) a->items[a->length++] = go;
+        }
+    }
+    return a;
+}
 void* mPosition(void* self, void**, void**) {
     const float* p = static_cast<MonoTransform*>(self)->position;
     return new MonoVector3{&world().vector3.vtable, nullptr, {p[0], p[1], p[2]}};
@@ -529,6 +553,13 @@ void* callHeal(void*, void** params, void** exception) {
 void* callGreet(void*, void** params, void**) {
     auto* name = static_cast<StringObject*>(params[0]);
     return newString(std::wstring(L"Hello ") + (name ? name->chars : L"nobody"));
+}
+void* callGetLevel(void*, void**, void**) {
+    return box(world().the_manager->level);
+}
+void* callSetLevel(void*, void** params, void**) {
+    world().the_manager->level = *static_cast<std::int32_t*>(params[0]);
+    return nullptr;
 }
 void* callPlayer(void*, void**, void**) {
     return world().the_player;

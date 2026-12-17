@@ -1172,6 +1172,17 @@ void CliTest::unityGame() {
              qPrintable(r.out + r.err));
     r = cli({"unity_scene", "object=-2001"});
     QVERIFY2(r.exit == 0 && r.out.contains("-2002  Hat"), qPrintable(r.out + r.err));
+    // By name too.
+    r = cli({"unity_scene", "object=Player"});
+    QVERIFY2(r.exit == 0 && r.out.contains("-2002  Hat"), qPrintable(r.out + r.err));
+    r = cli({"unity_scene", "object=Nobody"});
+    QVERIFY2(r.exit != 0 && (r.out + r.err).contains("No game object called \"Nobody\""), qPrintable(r.out + r.err));
+    // Materials: this game has no renderers or materials, so it says what it tried.
+    r = cli({"unity_material", "Player"});
+    QVERIFY2(r.exit != 0 && (r.out + r.err).contains("isn't a Renderer or Material"), qPrintable(r.out + r.err));
+    // JSON input (--input) gives the same.
+    r = cli({"unity_scene", "--input", "{\"object\": -2001}"});
+    QVERIFY2(r.exit == 0 && r.out.contains("-2002  Hat"), qPrintable(r.out + r.err));
     r = cli({"unity_scene_set", "object=-2001", "field=position", "value=7,8,9", "reason=Test moving in a Mono game"});
     QVERIFY2(r.exit == 0 && r.out.contains("was 1.5,0,-2"), qPrintable(r.out + r.err));
     QVERIFY(cli({"undo"}).exit == 0);
@@ -1181,7 +1192,8 @@ void CliTest::unityGame() {
     r = cli({"mono_describe", "Game.GameManager"});
     QVERIFY2(r.exit == 0 && r.out.contains("instance: Game.GameManager = -> object at") &&
                  r.out.contains("difficulty: Game.Difficulty = 2") && r.out.contains("MaxPlayers: System.Int32 = (constant)") &&
-                 r.out.contains("player: Game.PlayerStats  (+0x10)") && r.out.contains("Update() -> System.Void"),
+                 r.out.contains("player: Game.PlayerStats  (+0x10)") && r.out.contains("Update() -> System.Void") &&
+                 r.out.contains("spawn: Game.Vec2 = (x="),  // a struct's numbers
              qPrintable(r.out + r.err));
     r = cli({"mono_describe", "mono:Game.GameManager.instance.player", "filter=o"});
     QVERIFY2(r.exit == 0 && r.out.contains("gold: System.Int32 = 250") && r.out.contains("inventory: Game.Inventory = -> object") &&
@@ -1209,6 +1221,14 @@ void CliTest::unityGame() {
     QVERIFY(cli({"read_value", gold}).out.contains("= 255"));
     r = cli({"mono_call", "Game.GameManager:Greet", "Testing a call", "arguments=[\"Gnome\"]"});
     QVERIFY2(r.exit == 0 && r.out.contains("returned Hello Gnome"), qPrintable(r.out + r.err));
+    // A setter with a getter: the value before is read, and undo sets it back.
+    const QString level = QStringLiteral("mono:Game.GameManager.instance.level");
+    r = cli({"mono_call", "Game.GameManager:SetLevel", "Testing a setter", "arguments=9"});
+    QVERIFY2(r.exit == 0 && r.out.contains("it was 3; undo sets that back"), qPrintable(r.out + r.err));
+    QVERIFY(cli({"read_value", level}).out.contains("= 9"));
+    QVERIFY(cli({"undo"}).exit == 0);
+    QVERIFY(cli({"read_value", level}).out.contains("= 3"));
+
     r = cli({"mono_call", "Game.PlayerStats:TakeDamage", "Testing a call on an object", "arguments=10",
              "on=mono:Game.GameManager.instance.player"});
     QVERIFY2(r.exit == 0, qPrintable(r.out + r.err));
@@ -1236,7 +1256,10 @@ void CliTest::unityGame() {
     QVERIFY2(r.exit == 0 && r.out.contains("public class GameManager") && r.out.contains("public const int MaxPlayers = 4;"),
              qPrintable(r.out + r.err));
     r = cli({"csharp_source", "Game.PlayerStats", "method=Fly"});
-    QVERIFY2(r.exit != 0 && (r.out + r.err).contains("has no method Fly"), qPrintable(r.out + r.err));
+    QVERIFY2(r.exit != 0 && (r.out + r.err).contains("has no method or property Fly"), qPrintable(r.out + r.err));
+    // A property's getter by its own name (as mono_describe lists it).
+    r = cli({"csharp_source", "Game.PlayerStats", "method=get_Health"});
+    QVERIFY2(r.exit == 0 && r.out.contains("Health"), qPrintable(r.out + r.err));
 
     // Decompiled with the class's layout and the method's signature.
     r = cli({"decompile", "mono:Game.PlayerStats:TakeDamage"});

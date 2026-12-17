@@ -224,8 +224,16 @@ ToolResult searchTool(const QJsonObject& input, const std::atomic<bool>* cancel)
                    .arg(names.join(", "), skipped.size() > 10 ? ", ..." : "");
     }
     if (matches.empty()) {
-        return {QStringLiteral("No decompiled code in %1%2 contains '%3'.")
-                    .arg(file->fileName(), filter.isEmpty() ? QString() : QStringLiteral(" (functions matching '%1')").arg(filter), text) +
+        // Say what was searched, and where else such text can be: what isn't in machine code.
+        const std::size_t total = file->functions(filter).size();
+        const std::size_t searched = total - std::min(total, skipped.size());
+        return {QStringLiteral("No decompiled code in %1%2 contains '%3' (%4 of its %5 function(s) searched%6). Only text in the "
+                               "machine code's C is searched: names and strings used as data are in file_strings, a Unity "
+                               "game's C# is in csharp_source, and shader property names are in the game's asset files.")
+                    .arg(file->fileName(), filter.isEmpty() ? QString() : QStringLiteral(" (functions matching '%1')").arg(filter), text)
+                    .arg(searched)
+                    .arg(total)
+                    .arg(cancel && *cancel ? QStringLiteral(", stopped early") : QString()) +
                 left};
     }
     QStringList lines{QStringLiteral("Lines of decompiled code in %1 containing '%2':").arg(file->fileName(), text)};

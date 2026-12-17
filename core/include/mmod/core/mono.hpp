@@ -248,15 +248,18 @@ public:
     // objects) the name of one. Returns what the method returned, as text ("" for void), or
     // nullopt with *error (including the game's exception if it threw). When it returned an object
     // (not a number or struct), *object is where it is, "object:<hex>", to call on or pass next.
+    // When it returned a number, enum or struct of numbers, *value is it written as an argument
+    // takes it ("2.5", "true", "1,0,0,1"), to give it back later.
     std::optional<std::string> call(std::string_view method, const std::vector<std::string>& arguments,
-                                    std::string* error = nullptr, std::string* object = nullptr);
+                                    std::string* error = nullptr, std::string* object = nullptr,
+                                    std::string* value = nullptr);
     // The same for a method of an object (not static; virtual methods run the object's own
     // override). `on` is "object:<hex address>", a mono: path to a field that holds the object
     // (read now, so it's the object that's there at the time: "mono:Game.GameManager.instance.player"),
     // or a Unity object's name.
     std::optional<std::string> call_on(const Process& process, std::string_view on, std::string_view method,
                                        const std::vector<std::string>& arguments, std::string* error = nullptr,
-                                       std::string* object = nullptr);
+                                       std::string* object = nullptr, std::string* value = nullptr);
     // "Namespace.Class:Method" or "Namespace.Class.Method" -> its compiled code.
     std::optional<Address> method_address(std::string_view text, std::string* error = nullptr);
     // The same method as a MethodAt (its handle, class, name and code), without asking which method
@@ -391,6 +394,11 @@ public:
     // a few engine components (Camera, Light, ...): only a layout that holds for several kinds of
     // component is used.
     std::vector<std::string> game_object_names(const Process& process, const std::vector<Address>& objects);
+    // Unity: whether a C# object of a UnityEngine.Object class (a component, material, ...) is
+    // still a live one: its native object (m_CachedPtr) is there and points back to it. false for
+    // one Unity destroyed (m_CachedPtr cleared) or a stale copy left in memory; nullopt when it
+    // isn't a UnityEngine.Object (then nothing tells).
+    std::optional<bool> unity_alive(const Process& process, Address object);
 
     // Which names get stand-ins. ascii_gibberish is decided when connecting, from the game's own
     // classes (ascii_obfuscated); other_alphabets is on unless switched off for a game whose
@@ -427,6 +435,7 @@ private:
     // game_object_names: the component's native object -> its GameObject, and that -> its name.
     int gameObjectAt_ = -1, nameAt_ = -1;
     bool layoutTried_ = false;
+    int backPointers_ = 0;  // unity_alive: 0 not checked yet, 1 live native objects point back (this Unity does), 2 they don't
 };
 
 // A name MMOD guesses for an obfuscated class, field or method, and why. Only a suggestion:

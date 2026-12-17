@@ -746,13 +746,24 @@ Unreal Engine games: says whether the game has its in-game console and which key
 
 ### unity_scene
 
-Unity games, after mono_connect: the loaded scenes' objects, like Unity's hierarchy. Without `object`: each scene's top-level objects; with an object's ID: that object and its children. Each line: ID, name, active or not, how many children, position and scale; with an object, also its components (Transform, the game's own scripts) as paths for mono_describe.
+Unity games, after mono_connect: the loaded scenes' objects, like Unity's hierarchy. Without `object`: each scene's top-level objects; with an object's ID or name: that object and its children. Each line: ID, name, active or not, how many children, position and scale; with an object, also its components (Transform, the game's own scripts) as paths for mono_describe.
 
 `mmod-cli unity_scene [object=…]`
 
 | Argument | Type | Required | Description |
 |---|---|---|---|
-| `object` | integer | no | An object's ID (from an earlier unity_scene) to list its children |
+| `object` | string | no | An object's ID (from an earlier unity_scene) or a game object's name, to list its children |
+
+### unity_material
+
+Unity games, after mono_connect: a material's shader properties (colours, numbers, vectors, textures) with their values, read through Unity itself. `target` is a Renderer (its materials) or a Material: object:<hex> (from mono_find_objects or unity_scene's components), a mono: path to a field holding one, or its name. For a Renderer it also says whether it has override values (a MaterialPropertyBlock): those win over the material's, and games often set them every frame, so a change to the material wouldn't show. The answer says how to change a value with mono_call (undo sets it back). Needs Unity 2019.3 or newer to list the properties. Reads only.
+
+`mmod-cli unity_material <target> [filter=…]`
+
+| Argument | Type | Required | Description |
+|---|---|---|---|
+| `filter` | string | no | Only properties whose name contains this (case-insensitive) |
+| `target` | string | yes | The Renderer or Material |
 
 ### unity_scene_set
 
@@ -763,7 +774,7 @@ Unity games, after mono_connect: changes an object in the scene (from unity_scen
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `field` | string: active, position, scale | yes | What to change |
-| `object` | integer | yes | The object's ID, from unity_scene |
+| `object` | string | yes | The object's ID from unity_scene, or its name |
 | `reason` | string | yes | One sentence for the user |
 | `value` | string | yes | true/false for active; x,y,z for position and scale |
 
@@ -787,7 +798,7 @@ Unity games, after mono_connect: puts a copy of an object (a prefab from unity_p
 | Argument | Type | Required | Description |
 |---|---|---|---|
 | `distance` | number | no | Furthest metres along where the camera looks (default 3); nearer if something is in the way |
-| `object` | integer | no | The ID of what to copy (unity_prefabs or unity_scene) |
+| `object` | string | no | The ID of what to copy (unity_prefabs or unity_scene), or its name |
 | `path` | string | no | Or a Resources path from unity_prefabs with all (loaded first) |
 | `reason` | string | yes | One sentence for the user |
 

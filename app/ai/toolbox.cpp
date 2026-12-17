@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include <QHash>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -58,6 +59,111 @@ constexpr std::size_t kMaxHits = 200;       // most results one call returns
 constexpr int kMaxObjects = 200;
 constexpr int kDefaultFields = 150;
 constexpr int kMaxValueChars = 100;
+
+// A C# type's name the same however it's written ("System.Single", "Single", "single" -> "single").
+QString plainType(QString t) {
+    t = t.trimmed();
+    if (const int dot = t.lastIndexOf('.'); dot >= 0) t = t.mid(dot + 1);
+    t = t.toLower();
+    static const QHash<QString, QString> kAlias{{"int32", "int"},   {"boolean", "bool"},  {"int64", "long"},  {"uint32", "uint"},
+                                                {"int16", "short"}, {"uint16", "ushort"}, {"uint64", "ulong"}};
+    return kAlias.value(t, t);
+}
+
+QStringList plainTypes(const QString& signature) {
+    QStringList out;
+    for (const QString& p : signature.split(',', Qt::SkipEmptyParts)) out << plainType(p);
+    return out;
+}
+
+// What MMOD knows about a mono_call: a getter (get_X with no arguments) only reads; a setter
+// (set_X(v), SetX(..., v)) whose getter (get_X(), GetX(...)) gives back what it takes has that
+// getter, so the value can be read first and set back on undo.
+struct CallPair {
+    bool getterOnly = false;
+    QString getter;  // "Namespace.Class:GetX" (with its parameters if there are several), or ""
+    QString valueType;  // what it gives back, as plainType() writes it
+};
+
+CallPair callPair(mmod::mono::Client& client, const QString& target, const QStringList& args) {
+    CallPair out;
+    const int colon = target.indexOf(':');
+    if (colon <= 0) return out;
+    const QString cls = target.left(colon);
+    QString name = target.mid(colon + 1);
+    QString given;  // the parameters, if given
+    bool hasGiven = false;
+    if (const int open = name.indexOf('('); open >= 0) {
+        hasGiven = true;
+        given = name.mid(open + 1);
+        given.chop(given.endsWith(')') ? 1 : 0);
+        name = name.left(open);
+    }
+    if (name.startsWith("get_") && args.isEmpty()) {
+        out.getterOnly = true;
+        return out;
+    }
+    QString getterName;
+    if (name.startsWith("set_")) getterName = "get_" + name.mid(4);
+    else if (name.size() > 3 && name.startsWith("Set") && name.at(3).isUpper()) getterName = "Get" + name.mid(3);
+    if (getterName.isEmpty() || args.isEmpty()) return out;
+    const auto klass = client.find(cls.toStdString());
+    if (!klass) return out;
+    const auto n = static_cast<std::uint32_t>(args.size());
+    std::vector<const mmod::mono::Method*> setters;
+    std::vector<const mmod::mono::Method*> getters;
+    for (const auto& m : klass->methods) {
+        const QString mName = QString::fromStdString(m.name);
+        if (mName == name && m.params == n &&
+            (!hasGiven || plainTypes(QString::fromStdString(m.signature)) == plainTypes(given))) {
+            setters.push_back(&m);
+        }
+        if (mName == getterName && m.params == n - 1) getters.push_back(&m);
+    }
+    if (setters.size() != 1) return out;
+    QStringList setterTypes = plainTypes(QString::fromStdString(setters.front()->signature));
+    if (setterTypes.size() != static_cast<int>(n)) return out;
+    const QString valueType = setterTypes.takeLast();
+    const mmod::mono::Method* match = nullptr;
+    for (const auto* g : getters) {
+        if (plainTypes(QString::fromStdString(g->signature)) == setterTypes && plainType(QString::fromStdString(g->return_type)) == valueType) {
+            if (match) return out;  // two that fit: not sure which
+            match = g;
+        }
+    }
+    if (!match) return out;
+    out.getter = cls + ":" + getterName;
+    out.valueType = valueType;
+    if (getters.size() > 1) out.getter += "(" + QString::fromStdString(match->signature) + ")";
+    return out;
+}
+
+// A scene object for the unity_ tools: its ID (a number, from unity_scene) or its name (a
+// GameObject's; one switched on in the scene first, if several have it).
+std::optional<std::int32_t> sceneObjectId(mmod::mono::Client& client, const mmod::Process& process, const QJsonValue& given,
+                                          QString* error) {
+    if (given.isDouble()) return given.toInt();
+    const QString text = given.toVariant().toString().trimmed();
+    if (text.isEmpty()) {
+        *error = "Give the object: its ID from unity_scene, or its name.";
+        return std::nullopt;
+    }
+    bool number = false;
+    const int id = text.toInt(&number);
+    if (number) return id;
+    std::string why;
+    std::string object;
+    if (!client.call_on(process, text.toStdString(), "UnityEngine.GameObject:get_gameObject", {}, &why, &object) || object.empty()) {
+        *error = QStringLiteral("No game object called \"%1\": %2").arg(text, QString::fromStdString(why));
+        return std::nullopt;
+    }
+    const auto idText = client.call_on(process, object, "UnityEngine.Object:GetInstanceID", {}, &why);
+    if (!idText) {
+        *error = QString::fromStdString(why);
+        return std::nullopt;
+    }
+    return QString::fromStdString(*idText).toInt();
+}
 
 QJsonObject schema(const QJsonObject& properties, const QStringList& required = {}) {
     QJsonObject s{{"type", "object"}, {"properties", properties}};
@@ -186,13 +292,16 @@ QString Change::summary() const {
                                 .arg(scriptName, target, valueText)
                           : QObject::tr("Switch the mod \"%1\" off in %2 (the game's own files go back): %3")
                                 .arg(scriptName, target, valueText);
-        case Kind::Call:
+        case Kind::Call: {
+            // currentText: what undo can do, as callUndoNote() put it.
+            const QString note = currentText.isEmpty() ? QObject::tr("undo can't take this back") : currentText;
             if (on.isEmpty()) {
-                return QObject::tr("Run the game's C# method %1(%2) on its main thread (undo can't take this back)")
-                    .arg(target, arguments.join(QStringLiteral(", ")));
+                return QObject::tr("Run the game's C# method %1(%2) on its main thread (%3)")
+                    .arg(target, arguments.join(QStringLiteral(", ")), note);
             }
-            return QObject::tr("Run the game's C# method %1(%2) on %3, on the game's main thread (undo can't take this back)")
-                .arg(target, arguments.join(QStringLiteral(", ")), on);
+            return QObject::tr("Run the game's C# method %1(%2) on %3, on the game's main thread (%4)")
+                .arg(target, arguments.join(QStringLiteral(", ")), on, note);
+        }
     }
     return {};
 }
@@ -656,15 +765,26 @@ QJsonArray Toolbox::definitions() {
                       schema({{"reason", stringProp("One sentence for the user")}}, {"reason"})));
     tools.append(tool("unity_scene",
                       "Unity games, after mono_connect: the loaded scenes' objects, like Unity's hierarchy. Without "
-                      "`object`: each scene's top-level objects; with an object's ID: that object and its children. "
+                      "`object`: each scene's top-level objects; with an object's ID or name: that object and its children. "
                       "Each line: ID, name, active or not, how many children, position and scale; with an object, "
                       "also its components (Transform, the game's own scripts) as paths for mono_describe.",
-                      schema({{"object", intProp("An object's ID (from an earlier unity_scene) to list its children")}})));
+                      schema({{"object", stringProp("An object's ID (from an earlier unity_scene) or a game object's name, to list its children")}})));
+    tools.append(tool("unity_material",
+                      "Unity games, after mono_connect: a material's shader properties (colours, numbers, vectors, "
+                      "textures) with their values, read through Unity itself. `target` is a Renderer (its materials) or a "
+                      "Material: object:<hex> (from mono_find_objects or unity_scene's components), a mono: path to a "
+                      "field holding one, or its name. For a Renderer it also says whether it has override values "
+                      "(a MaterialPropertyBlock): those win over the material's, and games often set them every frame, "
+                      "so a change to the material wouldn't show. The answer says how to change a value with mono_call "
+                      "(undo sets it back). Needs Unity 2019.3 or newer to list the properties. Reads only.",
+                      schema({{"target", stringProp("The Renderer or Material")},
+                              {"filter", stringProp("Only properties whose name contains this (case-insensitive)")}},
+                             {"target"})));
     tools.append(tool("unity_scene_set",
                       "Unity games, after mono_connect: changes an object in the scene (from unity_scene) on the game's "
                       "main thread: `active` (true/false hides or shows it with its children), `position` (world, "
                       "x,y,z) or `scale` (local, x,y,z). The user approves it first; undo puts the old value back.",
-                      schema({{"object", intProp("The object's ID, from unity_scene")},
+                      schema({{"object", stringProp("The object's ID from unity_scene, or its name")},
                               {"field", enumProp({"active", "position", "scale"}, "What to change")},
                               {"value", stringProp("true/false for active; x,y,z for position and scale")},
                               {"reason", stringProp("One sentence for the user")}},
@@ -681,7 +801,7 @@ QJsonArray Toolbox::definitions() {
                       "object in the scene from unity_scene) where the camera looks, on the floor (Object.Instantiate, "
                       "on the game's main thread). Some copies need the game's own setup and do nothing. The user "
                       "approves it first; undo takes it out again.",
-                      schema({{"object", intProp("The ID of what to copy (unity_prefabs or unity_scene)")},
+                      schema({{"object", stringProp("The ID of what to copy (unity_prefabs or unity_scene), or its name")},
                               {"path", stringProp("Or a Resources path from unity_prefabs with all (loaded first)")},
                               {"distance", QJsonObject{{"type", "number"}, {"description", "Furthest metres along where the camera looks (default 3); nearer if something is in the way"}}},
                               {"reason", stringProp("One sentence for the user")}},
@@ -1058,6 +1178,7 @@ ToolResult Toolbox::run(const ToolCall& call) {
         if (n == "mono_describe") return monoDescribe(call.input);
         if (n == "mono_find_objects") return monoFindObjects(call.input);
         if (n == "unity_scene") return unityScene(call.input);
+        if (n == "unity_material") return unityMaterial(call.input);
         if (n == "unity_prefabs") {
             const auto client = MonoLink::instance().client(process_->pid());
             if (!client) return {"Not connected to the game's C# code yet: call mono_connect first.", true};
@@ -2513,8 +2634,10 @@ std::variant<ToolResult, Change> Toolbox::prepare(const ToolCall& call) {
             change.on = path;
             change.target = path;
         } else {
-            if (!call.input.contains("object")) return ToolResult{"Give object (an ID) or path (a Resources path).", true};
-            change.sceneId = call.input.value("object").toInt();
+            if (!call.input.contains("object")) return ToolResult{"Give object (an ID or name) or path (a Resources path).", true};
+            const auto id = sceneObjectId(*client, *process_, call.input.value("object"), &error);
+            if (!id) return ToolResult{error, true};
+            change.sceneId = *id;
             std::string why;
             const auto node = client->scene_object(change.sceneId, &why);
             if (!node) return ToolResult{QString::fromStdString(why), true};
@@ -2530,7 +2653,9 @@ std::variant<ToolResult, Change> Toolbox::prepare(const ToolCall& call) {
         if (!client) return ToolResult{"Not connected to the game's C# code yet: call mono_connect first.", true};
         Change change;
         change.kind = Change::Kind::Scene;
-        change.sceneId = call.input.value("object").toInt();
+        const auto id = sceneObjectId(*client, *process_, call.input.value("object"), &error);
+        if (!id) return ToolResult{error, true};
+        change.sceneId = *id;
         change.sceneField = call.input.value("field").toString();
         QString value = call.input.value("value").toVariant().toString().trimmed();
         if (change.sceneField == "active") {
@@ -2569,6 +2694,21 @@ std::variant<ToolResult, Change> Toolbox::prepare(const ToolCall& call) {
         }
         change.on = call.input.value("on").toString().trimmed();
         change.reason = call.input.value("reason").toString().trimmed();
+        // An object that's gone would make the call fail (or crash inside the game): said now.
+        QString hex = change.on;
+        if (hex.startsWith(QString::fromStdString(client->prefix()))) hex = hex.mid(static_cast<int>(client->prefix().size()));
+        if (hex.startsWith("object:")) {
+            bool ok = false;
+            const mmod::Address object = hex.mid(7).toULongLong(&ok, 16);
+            if (ok && client->unity_alive(*process_, object) == false) {
+                return ToolResult{change.on + " is gone: Unity has destroyed it (or it's a stale copy in memory), so a call on it "
+                                              "fails. Find a live one with mono_find_objects or unity_scene.",
+                                  true};
+            }
+        }
+        const CallPair pair = callPair(*client, change.target, change.arguments);
+        change.currentText = pair.getterOnly ? QStringLiteral("it reads a value") : pair.getter.isEmpty() ? QString()
+                                                                                                         : QStringLiteral("undo sets the value back");
         return change;
     }
     if (call.name == "run_lua") {
@@ -3125,20 +3265,48 @@ ToolResult Toolbox::apply(const Change& change) {
         if (!client) return {"Not connected to the game's C# code any more: call mono_connect again.", true};
         std::vector<std::string> args;
         for (const QString& a : change.arguments) args.push_back(a.toStdString());
+        auto run = [&](const QString& method, const std::vector<std::string>& a, std::string* error, std::string* object,
+                       std::string* value) {
+            return change.on.isEmpty() ? client->call(method.toStdString(), a, error, object, value)
+                                       : client->call_on(*process_, change.on.toStdString(), method.toStdString(), a, error,
+                                                         object, value);
+        };
+        // A setter (set_X, SetX) with a getter to match: the value now is read first, for undo.
+        const CallPair pair = callPair(*client, change.target, change.arguments);
+        std::optional<QString> old;
+        if (!pair.getter.isEmpty()) {
+            std::vector<std::string> getterArgs(args.begin(), args.end() - 1);
+            std::string why, object, value;
+            if (const auto now = run(pair.getter, getterArgs, &why, &object, &value)) {
+                if (!value.empty()) old = QString::fromStdString(value);          // a number or struct of numbers
+                else if (!object.empty()) old = QString::fromStdString(object);   // an object
+                else if (pair.valueType == "string" || *now == "null") old = QString::fromStdString(*now);
+            }
+        }
         std::string error;
         std::string object;
-        auto result = change.on.isEmpty()
-                          ? client->call(change.target.toStdString(), args, &error, &object)
-                          : client->call_on(*process_, change.on.toStdString(), change.target.toStdString(), args, &error,
-                                            &object);
+        std::string value;
+        auto result = run(change.target, args, &error, &object, &value);
         if (!result) return {"The call didn't work: " + QString::fromStdString(error), true};
         if (!object.empty()) *result += " (" + object + ")";  // to call on or pass next
+        QString after = QStringLiteral("undo can't take it back");
+        if (pair.getterOnly) after = QStringLiteral("it only reads, so there's nothing to undo");
+        if (old) {
+            UndoEntry entry;
+            entry.label = change.target;
+            entry.callMethod = change.target;
+            entry.callOn = change.on;
+            entry.callArguments = change.arguments.mid(0, change.arguments.size() - 1);
+            entry.callArguments << *old;
+            undo_.push_back(entry);
+            after = QStringLiteral("it was %1; undo sets that back").arg(*old);
+        } else if (!pair.getter.isEmpty()) {
+            after = QStringLiteral("undo can't take it back: %1 couldn't read the value before").arg(pair.getter);
+        }
         return {result->empty()
-                    ? QStringLiteral("Approved and done: %1 ran on the game's main thread (undo can't take it back).")
-                          .arg(change.target)
-                    : QStringLiteral("Approved and done: %1 ran on the game's main thread and returned %2 (undo can't take "
-                                     "it back).")
-                          .arg(change.target, QString::fromStdString(*result))};
+                    ? QStringLiteral("Approved and done: %1 ran on the game's main thread (%2).").arg(change.target, after)
+                    : QStringLiteral("Approved and done: %1 ran on the game's main thread and returned %2 (%3).")
+                          .arg(change.target, QString::fromStdString(*result), after)};
     }
     if (change.kind == Change::Kind::Lua) {
         if (!lua_) return {"Lua scripting isn't available here.", true};
@@ -3297,7 +3465,30 @@ QString monoValueText(mmod::mono::Client& client, const mmod::Process& process, 
         if (process.read(at, bytes.data(), bytes.size()) != bytes.size()) return "??";
         return QString::fromStdString(mmod::format_value(vt->first, bytes));
     }
-    if (!client.holds_reference(f)) return f.type_code == type_code::ValueType || f.type_code == type_code::GenericInstance ? "(struct)" : "";
+    if (!client.holds_reference(f)) {
+        if (f.type_code != type_code::ValueType && f.type_code != type_code::GenericInstance) return "";
+        // A struct of numbers (a Color, Vector3, ...): its fields' values, "(r=1, g=0.5, b=0, a=1)".
+        const auto inner = f.type_class ? client.describe(f.type_class) : std::nullopt;
+        if (!inner) return "(struct)";
+        QStringList parts;
+        for (const auto& sf : inner->fields) {
+            if (sf.is_static()) continue;
+            if (parts.size() >= 16) return "(struct)";
+            const mmod::Address fieldAt = at + sf.offset - object_header(process);
+            if (sf.type_code == type_code::Boolean) {
+                const auto v = process.read<std::uint8_t>(fieldAt);
+                parts << QString::fromStdString(sf.name) + "=" + (v ? (*v ? "true" : "false") : "??");
+                continue;
+            }
+            const auto vt = value_type_of(sf);
+            if (!vt) return "(struct)";
+            std::vector<std::byte> bytes(static_cast<std::size_t>(vt->second));
+            if (process.read(fieldAt, bytes.data(), bytes.size()) != bytes.size()) return "(struct)";
+            parts << QString::fromStdString(sf.name) + "=" + QString::fromStdString(mmod::format_value(vt->first, bytes));
+        }
+        if (parts.size() == 1 && parts.front().startsWith("value__=")) return parts.front().mid(8);  // an enum: its number
+        return parts.isEmpty() ? "(struct)" : "(" + parts.join(", ") + ")";
+    }
     {
         const auto object = process.read_pointer(at);
         if (!object) return "??";
@@ -3369,6 +3560,10 @@ ToolResult Toolbox::monoDescribe(const QJsonObject& input) const {
             if (!klass) return {"MMOD couldn't tell what class " + target + " is.", true};
         }
         lines << QStringLiteral("%1: %2 at %3").arg(target, QString::fromStdString(klass->full_name), formatAddress(*base));
+        if (!inlineStruct && client->unity_alive(*process_, *base) == false) {
+            lines << "  GONE: Unity has destroyed this object (or it's a stale copy in memory): these values are leftovers, "
+                     "and calls on it fail.";
+        }
         const QString prefix = objectRoot ? target : target;
         for (const auto& f : client->all_fields(*klass)) {
             if (f.is_static()) continue;
@@ -3484,12 +3679,31 @@ ToolResult Toolbox::monoFindObjects(const QJsonObject& input) const {
                                                                   QString::fromStdString(klass->full_name))};
     // Components (MonoBehaviours): the game object each is on tells them apart.
     const bool component = std::any_of(fields.begin(), fields.end(), [](const auto& f) { return f.name == "m_CachedPtr"; });
-    const std::vector<mmod::Address> shown(objects.begin(), objects.begin() + static_cast<std::ptrdiff_t>(std::min(objects.size(), max)));
+    std::vector<mmod::Address> shown(objects.begin(), objects.begin() + static_cast<std::ptrdiff_t>(std::min(objects.size(), max)));
+    // Unity objects that are gone (destroyed, or a stale copy the garbage collector hasn't
+    // cleared yet) are still found in memory: they're marked, and listed after the live ones.
+    std::vector<std::optional<bool>> alive;
+    for (const auto o : shown) alive.push_back(client->unity_alive(*process_, o));
+    std::vector<std::size_t> order(shown.size());
+    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return alive[a].value_or(true) && !alive[b].value_or(true);
+    });
     const auto onObjects = component ? client->game_object_names(*process_, shown) : std::vector<std::string>(shown.size());
-    for (std::size_t i = 0; i < shown.size(); ++i) {
+    int gone = 0;
+    for (const std::size_t i : order) {
+        QString note = onObjects[i].empty() ? QString() : QStringLiteral("  (on game object \"%1\")").arg(QString::fromStdString(onObjects[i]));
+        if (alive[i] == false) {
+            note += QStringLiteral("  GONE: destroyed or a stale copy; its values are leftovers and calls on it fail");
+            ++gone;
+        }
         lines << QStringLiteral("  %1object:%2%3")
-                     .arg(QString::fromStdString(client->prefix()), QString::number(shown[i], 16).toUpper(),
-                          onObjects[i].empty() ? QString() : QStringLiteral("  (on game object \"%1\")").arg(QString::fromStdString(onObjects[i])));
+                     .arg(QString::fromStdString(client->prefix()), QString::number(shown[i], 16).toUpper(), note);
+    }
+    if (gone) lines << QStringLiteral("%1 of these are gone (Unity no longer has them); use the others.").arg(gone);
+    if (std::none_of(alive.begin(), alive.end(), [](const auto& a) { return a.has_value(); })) {
+        lines << "Found by searching memory: an object the game let go of can show until the garbage collector clears it, "
+                 "so check values look sensible.";
     }
     lines << "mono_describe one to see its fields and values.";
     return {lines.join('\n')};
@@ -3725,7 +3939,10 @@ ToolResult Toolbox::unityScene(const QJsonObject& input) {
         if (out.isEmpty()) out << QStringLiteral("No scene objects are loaded.");
         return {out.join('\n')};
     }
-    const std::int32_t id = input.value("object").toInt();
+    QString why;
+    const auto found = sceneObjectId(*client, *process_, input.value("object"), &why);
+    if (!found) return {why, true};
+    const std::int32_t id = *found;
     const auto self = client->scene_object(id, &error);
     if (!self) return {QString::fromStdString(error), true};
     out << line(*self).trimmed();
@@ -3739,6 +3956,101 @@ ToolResult Toolbox::unityScene(const QJsonObject& input) {
             out << QStringLiteral("  %1  %2object:%3").arg(QString::fromStdString(name), QString::fromStdString(client->prefix()))
                        .arg(address, 0, 16);
         }
+    }
+    return {out.join('\n')};
+}
+
+ToolResult Toolbox::unityMaterial(const QJsonObject& input) {
+    const auto client = process_ ? MonoLink::instance().client(process_->pid()) : nullptr;
+    if (!client) return {"Not connected to the game's C# code yet: call mono_connect first.", true};
+    const QString target = input.value("target").toString().trimmed();
+    const QString filter = input.value("filter").toString().trimmed();
+    if (target.isEmpty()) return {"Give the target: a Renderer or a Material.", true};
+    auto call = [&](const std::string& on, const char* method, const std::vector<std::string>& args = {},
+                    std::string* object = nullptr, std::string* value = nullptr, std::string* why = nullptr) {
+        std::string ignored;
+        return client->call_on(*process_, on, method, args, why ? why : &ignored, object, value);
+    };
+    const std::string prefix = client->prefix();
+    std::string on = target.toStdString();
+    if (on.starts_with(prefix + "object:")) on = on.substr(prefix.size());  // the helper takes object:<hex>
+    QStringList out;
+    std::vector<std::string> materials;
+    // A Renderer: its materials (an array: its length and items after the header), and its overrides.
+    std::string array, whyRenderer;
+    if (call(on, "UnityEngine.Renderer:get_sharedMaterials", {}, &array, nullptr, &whyRenderer) && array.starts_with("object:")) {
+        const mmod::Address at = std::stoull(array.substr(7), nullptr, 16);
+        const auto ptr = process_->pointer_size();
+        const auto length = process_->read_pointer(at + 3 * ptr).value_or(0);
+        for (mmod::Address i = 0; i < length && i < 8; ++i) {
+            const mmod::Address m = process_->read_pointer(at + (4 + i) * ptr).value_or(0);
+            if (m) materials.push_back("object:" + QString::number(m, 16).toUpper().toStdString());
+        }
+        out << QStringLiteral("Renderer %1: %2 material(s)").arg(target).arg(length);
+        if (const auto block = call(on, "UnityEngine.Renderer:HasPropertyBlock"); block && QString::fromStdString(*block).compare("true", Qt::CaseInsensitive) == 0) {
+            out << "WARNING: this renderer has override values (a MaterialPropertyBlock). They win over the material's "
+                   "values below, and games often set them again every frame, so changing the material may not show. "
+                   "Look in the game's code (csharp_source) for what calls SetPropertyBlock, and change what it sets.";
+        } else if (block) {
+            out << "No override values (MaterialPropertyBlock) on this renderer: the material's values are what's drawn.";
+        }
+    } else {
+        std::string shader, whyMaterial;
+        if (!call(on, "UnityEngine.Material:get_shader", {}, &shader, nullptr, &whyMaterial)) {
+            return {QStringLiteral("%1 isn't a Renderer or Material MMOD can use: %2; %3")
+                        .arg(target, QString::fromStdString(whyRenderer), QString::fromStdString(whyMaterial)),
+                    true};
+        }
+        materials.push_back(on);  // as given: object:<hex>, a mono: path or a name all work with mono_call's on
+    }
+    if (materials.empty()) out << "It has no materials.";
+    int shownTotal = 0;
+    for (const std::string& material : materials) {
+        std::string shader, why;
+        const auto shaderText = call(material, "UnityEngine.Material:get_shader", {}, &shader, nullptr, &why);
+        const auto name = call(material, "UnityEngine.Object:get_name");
+        const QString where = QString::fromStdString(material.starts_with("object:") ? prefix + material : material);
+        out << QStringLiteral("Material \"%1\" (on=%2), shader %3:")
+                   .arg(QString::fromStdString(name.value_or("?")), where, QString::fromStdString(shaderText.value_or("?")));
+        if (shader.empty()) {
+            out << "  (its shader can't be read: " + QString::fromStdString(why) + ")";
+            continue;
+        }
+        const auto count = call(shader, "UnityEngine.Shader:GetPropertyCount", {}, nullptr, nullptr, &why);
+        if (!count) {
+            out << "  This Unity can't list a shader's properties (Shader.GetPropertyCount came in Unity 2019.3). Read "
+                   "one by name with mono_call UnityEngine.Material:GetColor(System.String) or GetFloat(System.String).";
+            continue;
+        }
+        const int n = std::min(QString::fromStdString(*count).toInt(), 300);
+        int shown = 0;
+        for (int i = 0; i < n; ++i) {
+            const std::vector<std::string> index{std::to_string(i)};
+            const auto prop = call(shader, "UnityEngine.Shader:GetPropertyName(System.Int32)", index);
+            if (!prop) continue;
+            const QString propName = QString::fromStdString(*prop);
+            if (!filter.isEmpty() && !propName.contains(filter, Qt::CaseInsensitive)) continue;
+            const QString type = QString::fromStdString(call(shader, "UnityEngine.Shader:GetPropertyType(System.Int32)", index).value_or("?"));
+            const char* getter = type == "Color"     ? "UnityEngine.Material:GetColor(System.String)"
+                                 : type == "Vector"  ? "UnityEngine.Material:GetVector(System.String)"
+                                 : type == "Texture" ? "UnityEngine.Material:GetTexture(System.String)"
+                                 : type == "Int"     ? "UnityEngine.Material:GetInteger(System.String)"
+                                                     : "UnityEngine.Material:GetFloat(System.String)";
+            std::string object, value;
+            auto got = call(material, getter, {*prop}, &object, &value);
+            if (!got && type == "Int") got = call(material, "UnityEngine.Material:GetFloat(System.String)", {*prop}, &object, &value);
+            QString shownValue = !value.empty() ? QString::fromStdString(value) : QString::fromStdString(got.value_or("?"));
+            if (!object.empty()) shownValue += " (" + QString::fromStdString(prefix + object) + ")";
+            out << QStringLiteral("  %1 (%2) = %3").arg(propName, type, shownValue);
+            ++shown;
+        }
+        if (shown == 0) out << (filter.isEmpty() ? QStringLiteral("  (no properties)") : QStringLiteral("  (nothing matches '%1')").arg(filter));
+        shownTotal += shown;
+    }
+    if (shownTotal) {
+        out << "To change one: mono_call UnityEngine.Material:SetColor(System.String,UnityEngine.Color) (or SetFloat(System.String,"
+               "System.Single), SetVector(System.String,UnityEngine.Vector4)) on=<the material> arguments='[\"_Color\",\"1,0,0,1\"]'; "
+               "undo sets it back. A material shared by many objects changes on all of them.";
     }
     return {out.join('\n')};
 }
@@ -3791,6 +4103,17 @@ QString Toolbox::undoLast() {
             return {};
         }
         return entry.label;
+    }
+    if (!entry.callMethod.isEmpty()) {
+        const auto client = MonoLink::instance().client(process_->pid());
+        if (!client) return {};
+        std::vector<std::string> args;
+        for (const QString& a : entry.callArguments) args.push_back(a.toStdString());
+        std::string error;
+        const auto done = entry.callOn.isEmpty()
+                              ? client->call(entry.callMethod.toStdString(), args, &error)
+                              : client->call_on(*process_, entry.callOn.toStdString(), entry.callMethod.toStdString(), args, &error);
+        return done ? entry.label : QString();
     }
     if (!entry.luaOwner.isEmpty()) {
         if (!lua_) return {};

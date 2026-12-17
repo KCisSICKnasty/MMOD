@@ -200,7 +200,8 @@ bool buildInput(const QJsonObject& tool, const QStringList& args, QJsonObject* i
                 *error = "--input isn't a JSON object.";
                 return false;
             }
-            for (auto it = doc.object().begin(); it != doc.object().end(); ++it) input->insert(it.key(), it.value());
+            const QJsonObject given = doc.object();  // one copy: begin() and end() must come from the same object
+            for (auto it = given.begin(); it != given.end(); ++it) input->insert(it.key(), it.value());
             continue;
         }
         QString key;
@@ -356,6 +357,9 @@ QString helpText() {
         "  mmod-cli stop                      stop the hidden background service",
         "  mmod-cli docs                      print the Markdown reference (docs/CLI.md)",
         "",
+        "Lists (such as a call's arguments): repeat name=value for each item (arguments=5 arguments=hello),",
+        "or give a JSON array: arguments='[\"5\",\"hello\"]'. Quote values with spaces.",
+        "",
         "Tools:"};
     for (const auto& t : Session::allToolDefinitions()) lines << "  " + usageLine(t.toObject());
     lines << "" << "Aliases: status, processes, describe, find, read, write, freeze.";
@@ -371,6 +375,9 @@ QString toolHelp(const QJsonObject& tool) {
         const QJsonObject p = props.value(key).toObject();
         lines << QStringLiteral("  %1 (%2%3): %4")
                      .arg(key, typeText(p), req.contains(key) ? ", required" : "", p.value("description").toString());
+        if (p.value("type").toString() == "array") {
+            lines << QStringLiteral("      several: %1=a %1=b, or %1='[\"a\",\"b\"]'").arg(key);
+        }
     }
     return lines.join('\n');
 }

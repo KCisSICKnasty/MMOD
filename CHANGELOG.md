@@ -2,6 +2,17 @@
 
 ## Next
 
+- **Agent tools for Unity games, more reliable.** `mmod-cli <tool> --input '{...}'` no longer
+  crashes. `mono_find_objects` marks objects Unity has destroyed (or stale copies in memory) as
+  GONE and lists them last, and calls on them are refused instead of failing. A call that crashes
+  inside the game now says so. `csharp_source` finds property getters (`get_X`). `unity_scene`
+  takes an object's name as well as its ID. Struct fields (Colors, Vectors) show their numbers.
+  Running a setter with `mono_call` (`set_X`, or `SetX` with a matching `GetX`, such as
+  `Material.SetColor`) reads the value first, so undo puts it back.
+- **New `unity_material` tool:** a material's shader properties and their values in one go, and,
+  for a renderer, a warning when override values (a MaterialPropertyBlock) hide changes to its
+  material.
+
 - **Edit a Mono game's C# while it runs.** Under a class's or method's C# source (Unity tab), press
   **Edit**, change the code inside its methods or properties, and **Apply to the game**: the game
   runs your version from then on. **Revoke** puts the game's own code back (so do detaching and

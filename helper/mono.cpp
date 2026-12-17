@@ -532,6 +532,12 @@ public:
     bool isValueType(void* klass) override { return g_api.class_is_valuetype && g_api.class_is_valuetype(klass); }
     std::string className(void* klass) override { return clean(g_api.class_get_name(klass)); }
     bool structFields(void* klass, std::vector<std::pair<int, std::size_t>>* fields) override {
+        // A number, bool or enum itself (a boxed one): its value is all there is.
+        void* own = nullptr;
+        if (const int code = plainTypeCode(g_api.class_get_type(klass), &own); code >= 0x02 && code <= 0x0D) {
+            fields->emplace_back(code, 0);
+            return true;
+        }
         void* iter = nullptr;
         while (void* field = g_api.class_get_fields(klass, &iter)) {
             if (g_api.field_get_flags(field) & kFieldStatic) continue;
@@ -654,7 +660,13 @@ void* findMethod(const std::string& text, std::size_t arguments, std::string* er
 
 void callOnMainThread(void* context) {
     auto* c = static_cast<Call*>(context);
-    c->reply = call::run(c->runtime, c->method, c->klass, c->self, c->arguments);
+    try {
+        c->reply = call::run(c->runtime, c->method, c->klass, c->self, c->arguments);
+    } catch (...) {
+        // /EHa: a crash inside the game's code (or the runtime's) lands here; the game goes on.
+        c->reply = "error the call crashed inside the game (MMOD caught it; the game goes on). Usually the object it "
+                   "ran on, or one passed to it, is gone (destroyed or freed): find a live one with mono_find_objects";
+    }
 }
 
 // "call <method>\t<argument>..." (or with `on`, "call-on <object>\t<method>\t<argument>..."):

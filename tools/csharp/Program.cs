@@ -55,14 +55,22 @@ internal static class Program
                 return 0;
             }
             var methods = type.Methods.Where(m => m.Name == args[3]).Select(m => m.MetadataToken).ToList();
-            // A property's code: get_Name / set_Name.
-            methods.AddRange(type.Properties.Where(p => p.Name == args[3])
-                                 .SelectMany(p => new[] { p.Getter, p.Setter })
-                                 .Where(m => m != null)
-                                 .Select(m => m!.MetadataToken));
+            // A property's code, asked for by the property's name (Name) or an accessor's (get_Name,
+            // set_Name: Methods leaves accessors out); events' add_/remove_ the same way.
+            methods.AddRange(type.Properties
+                                 .SelectMany(p => new[] { p.Getter, p.Setter }.Select(a => (p.Name, a)))
+                                 .Concat(type.Events.SelectMany(e => new[] { e.AddAccessor, e.RemoveAccessor }.Select(a => (e.Name, a))))
+                                 .Where(x => x.a != null && (x.Name == args[3] || x.a.Name == args[3]))
+                                 .Select(x => x.a!.MetadataToken));
+            methods = methods.Distinct().ToList();
             if (methods.Count == 0)
             {
-                Console.Error.WriteLine($"{args[2]} has no method {args[3]}.");
+                var near = type.Methods.Select(m => m.Name).Concat(type.Properties.Select(p => p.Name))
+                               .Where(n => n.Contains(args[3], StringComparison.OrdinalIgnoreCase) ||
+                                           args[3].Contains(n, StringComparison.OrdinalIgnoreCase))
+                               .Distinct().Take(20).ToList();
+                Console.Error.WriteLine($"{args[2]} has no method or property {args[3]}." +
+                                        (near.Count > 0 ? $" Similar: {string.Join(", ", near)}." : ""));
                 return 2;
             }
             Console.Out.Write(decompiler.DecompileAsString(methods));

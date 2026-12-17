@@ -83,7 +83,7 @@ bool Session::isReadOnly(const QString& tool) {
     static const QStringList readOnly{"list_processes", "get_context", "diagnose", "unreal_changes", "cheat_library", "unreal_find_objects", "unreal_describe",
                                       "read_value", "scan_results", "read_memory", "disassemble", "dissect",
                                       "watch_changes", "assemble", "check_script", "injection_template", "check_lua",
-                                      "mono_find_classes", "mono_describe", "mono_find_objects", "mono_method", "unity_scene", "unreal_functions",
+                                      "mono_find_classes", "mono_describe", "mono_find_objects", "mono_method", "unity_scene", "unity_material", "unreal_functions",
                                       "decompile", "find_references", "find_strings", "csharp_source", "file_functions", "file_decompile",
                                       "file_references", "file_strings", "file_search_code", "list_types", "mods_list", "save_values", "unreal_spawn_classes", "unity_prefabs",
                                       "pointer_scan", "pointer_rescan"};
